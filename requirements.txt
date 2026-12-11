@@ -1,0 +1,8 @@
+streamlit>=1.57.0
+beautifulsoup4
+pypdf
+requests
+python-dotenv
+google-genai
+pydantic
+pandas
