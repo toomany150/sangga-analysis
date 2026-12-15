@@ -65,6 +65,14 @@ class CommercialReportResult(BaseModel):
     신소장_총평: str = Field(
         description="부산 사상구 참좋은공인중개사사무소 황금터잡이 신소장의 팩트 중심 비즈니스 파트너 어조 총평 (2~3문장)"
     )
+    당근용_제목_한줄: str = Field(
+        default="",
+        description="당근마켓 부동산 게시글 첫 줄용 핵심 제목 (35자 이내, 과장 금지·위치/핵심강점 중심, 평 단위 금지)",
+    )
+    당근용_추천업종_한줄요약: list[str] = Field(
+        default_factory=list,
+        description="추천 업종 TOP 3를 당근마켓용으로 각 40자 이내 1줄로 압축한 목록 3개 (예: '요리주점·이자카야: 1차 식사 후 2차 수요 흡수에 최적')",
+    )
 
 
 # -----------------------------------------------------------------------------
@@ -107,6 +115,13 @@ def sanitize_report_dict(report: dict[str, Any]) -> dict[str, Any]:
         _sanitize_no_pyeong(item) for item in sanitized.get("리스크_체크사항", [])
     ]
     sanitized["신소장_총평"] = _sanitize_no_pyeong(sanitized.get("신소장_총평", ""))
+    sanitized["당근용_제목_한줄"] = _sanitize_no_pyeong(
+        sanitized.get("당근용_제목_한줄", "")
+    )
+    sanitized["당근용_추천업종_한줄요약"] = [
+        _sanitize_no_pyeong(item)
+        for item in sanitized.get("당근용_추천업종_한줄요약", [])
+    ]
 
     cleaned_top3 = []
     for idx, biz in enumerate(sanitized.get("추천_업종_TOP3", []), start=1):
@@ -770,3 +785,201 @@ def build_sangga_ad_summary_text(
     lines.append(report.get("신소장_총평", ""))
 
     return _sanitize_no_pyeong("\n".join(lines))
+
+
+# -----------------------------------------------------------------------------
+# 6. 출력물 C: 당근마켓 부동산용 핵심 요약 (900자 내외) 생성기
+# -----------------------------------------------------------------------------
+def _trim_sentence(text: str, max_len: int) -> str:
+    """지정 길이를 초과할 경우 문장 경계 또는 어절 단위로 자연스럽게 줄입니다."""
+    cleaned = re.sub(r"\s+", " ", (text or "").strip())
+    if len(cleaned) <= max_len:
+        return cleaned
+    cut = cleaned[:max_len]
+    # 마지막 마침표/공백 기준으로 자연스럽게 자르기
+    for sep in (". ", "다.", "요.", " "):
+        pos = cut.rfind(sep)
+        if pos >= int(max_len * 0.65):
+            return cut[: pos + (len(sep) if sep != " " else 0)].strip()
+    return cut.rstrip(" ,·/") + "…"
+
+
+def build_daangn_summary_text(
+    parsed_result: dict[str, Any],
+    stage2_result: Optional[dict[str, Any]],
+    report: dict[str, Any],
+    field_memo: str = "",
+) -> str:
+    """당근마켓 부동산에 바로 복사해 올릴 수 있는 900자 내외 핵심 요약본을 생성합니다."""
+    html_info = parsed_result.get("html_info", {})
+    ledger = parsed_result.get("building_ledger", {})
+    land_pdf = parsed_result.get("land_use_plan")
+    land_auto = (stage2_result or {}).get("land_use_auto") or {}
+    effective_land = land_pdf if land_pdf else (land_auto.get("land_use_plan") or {})
+
+    facilities_rows = ((stage2_result or {}).get("facilities") or {}).get("rows") or []
+    stores_info = (stage2_result or {}).get("commercial_stores") or {}
+    store_rows = stores_info.get("rows") or []
+    backdrop = (stage2_result or {}).get("precision_backdrop") or {}
+    res_500 = backdrop.get("residential_500m") or {}
+    bus_info = backdrop.get("bus_stops") or {}
+    pop_info = backdrop.get("population") or {}
+    region_info = backdrop.get("region") or {}
+
+    # 1) 제목
+    dong_label = region_info.get("dong") or ""
+    road_or_jibun = (
+        ledger.get("도로명주소")
+        if ledger.get("도로명주소") not in ("", "미기재", None)
+        else (ledger.get("지번주소") or html_info.get("소재지", "상가 매물"))
+    )
+    area_str = html_info.get("전용면적", "미기재")
+    floor_str = html_info.get("해당층_총층", "미기재")
+
+    headline = (report.get("당근용_제목_한줄") or "").strip()
+    if not headline:
+        short_loc = f"{region_info.get('sigungu', '')} {dong_label}".strip() or road_or_jibun
+        headline = f"{short_loc} 상가 임대 | 전용 {area_str} · {report.get('핵심_상권_유형', '핵심 상권')}"
+
+    # 2) 매물 핵심 조건
+    rent_parts = [
+        f"보증금 {html_info.get('보증금', '미기재')}",
+        f"월세 {html_info.get('월세', '미기재')}",
+    ]
+    if html_info.get("관리비") not in ("", "미기재", None):
+        rent_parts.append(f"관리비 {html_info.get('관리비')}")
+    if html_info.get("권리금") not in ("", "미기재", None):
+        rent_parts.append(f"권리금 {html_info.get('권리금')}")
+
+    use_str = ledger.get("실제_건축물용도") or html_info.get("표기된_건축물용도", "미기재")
+    zoning_str = effective_land.get("용도지역", "확인 필요")
+    parking_str = html_info.get("주차대수", "미기재")
+
+    # 3) 입지·상권 핵심 팩트 압축
+    fac_map = {str(r.get("집객시설", "")): r for r in facilities_rows}
+    transit_bits: list[str] = []
+    sw8 = fac_map.get("지하철역 (SW8)")
+    if sw8 and (sw8.get("반경 500m", 0) or 0) > 0:
+        first_station = str(sw8.get("주요 명칭 (가까운 순)", "")).split(",")[0].strip()
+        transit_bits.append(f"지하철 {first_station}")
+    if bus_info.get("success"):
+        transit_bits.append(
+            f"버스정류장 300m {bus_info.get('count_300m', 0)}개소(500m {bus_info.get('count_500m', 0)}개소)"
+        )
+    elif bus_info.get("major_names"):
+        transit_bits.append(f"인근 {bus_info['major_names'][0]}")
+
+    hp8 = fac_map.get("병원 (HP8)")
+    mt1 = fac_map.get("대형마트 (MT1)")
+    cs2 = fac_map.get("편의점 (CS2)")
+    if mt1 and (mt1.get("반경 500m", 0) or 0) > 0:
+        first_mart = str(mt1.get("주요 명칭 (가까운 순)", "")).split(",")[0].strip()
+        transit_bits.append(first_mart)
+    if hp8 and (hp8.get("반경 300m", 0) or 0) > 0:
+        transit_bits.append(f"병원(300m) {hp8['반경 300m']}개")
+    if cs2 and (cs2.get("반경 300m", 0) or 0) > 0:
+        transit_bits.append(f"편의점(300m) {cs2['반경 300m']}개")
+
+    backdrop_bits: list[str] = []
+    if res_500.get("complex_count", 0) > 0:
+        tot_u = int(res_500.get("total_residential_units", 0))
+        if tot_u > 0:
+            backdrop_bits.append(
+                f"반경 500m 아파트·오피스텔 {res_500['complex_count']}개 단지(확인 {tot_u:,}세대·호)"
+            )
+        else:
+            backdrop_bits.append(f"반경 500m 주거 {res_500['complex_count']}개 단지")
+    if pop_info.get("success") and pop_info.get("stats"):
+        ps = pop_info["stats"]
+        backdrop_bits.append(
+            f"{dong_label or ps.get('행정동명', '행정동')} 인구 {int(ps.get('총_인구수', 0)):,}명({int(ps.get('총_세대수', 0)):,}세대)"
+        )
+
+    # 반경 300m 상위 4개 업종 요약
+    top_stores = sorted(
+        store_rows,
+        key=lambda r: int(r.get("반경 300m", 0)),
+        reverse=True,
+    )[:4]
+    store_brief = ", ".join(
+        f"{str(r['업종']).split('(')[0]} {int(r.get('반경 300m', 0))}개"
+        for r in top_stores
+        if int(r.get("반경 300m", 0)) > 0
+    )
+
+    diag_lines = report.get("입지_상권_진단_3줄") or []
+    diag_short = _trim_sentence(diag_lines[0], 95) if diag_lines else ""
+
+    # 4) 추천 업종 TOP 3 (1줄씩 간결하게)
+    daangn_top3 = [
+        line.strip() for line in (report.get("당근용_추천업종_한줄요약") or []) if line.strip()
+    ]
+    top3_lines: list[str] = []
+    if len(daangn_top3) >= 3:
+        for idx, item in enumerate(daangn_top3[:3], start=1):
+            top3_lines.append(f"{idx}. {_trim_sentence(item, 68)}")
+    else:
+        for biz in (report.get("추천_업종_TOP3") or [])[:3]:
+            reason_brief = _trim_sentence(biz.get("추천_사유", ""), 52)
+            top3_lines.append(
+                f"{biz.get('순위', '')}. {biz.get('업종명', '')} — {reason_brief}"
+            )
+
+    # 5) 현장 포인트 & 신소장 총평
+    memo_clean = _trim_sentence(field_memo, 85) if field_memo.strip() else ""
+    comment_short = _trim_sentence(report.get("신소장_총평", ""), 125)
+
+    def _assemble(comment_limit: int, reason_limit: int, include_diag: bool) -> str:
+        t3 = []
+        if len(daangn_top3) >= 3:
+            for idx, item in enumerate(daangn_top3[:3], start=1):
+                t3.append(f"{idx}. {_trim_sentence(item, reason_limit)}")
+        else:
+            for biz in (report.get("추천_업종_TOP3") or [])[:3]:
+                t3.append(
+                    f"{biz.get('순위', '')}. {biz.get('업종명', '')} — {_trim_sentence(biz.get('추천_사유', ''), max(28, reason_limit - 16))}"
+                )
+
+        parts: list[str] = [
+            f"[{_trim_sentence(headline, 50)}]",
+            "",
+            "■ 매물 핵심 조건",
+            f"• 위치: {road_or_jibun}",
+            f"• 면적/층수: 전용 {area_str} / {floor_str}",
+            f"• 임대조건: {' / '.join(rent_parts)}",
+            f"• 용도/주차: {use_str} · {zoning_str} · 주차 {parking_str}",
+            "",
+            "■ 입지·상권 핵심 팩트",
+        ]
+        if transit_bits:
+            parts.append(f"• 교통·집객: {', '.join(transit_bits)}")
+        if backdrop_bits:
+            parts.append(f"• 배후 수요: {', '.join(backdrop_bits)}")
+        if store_brief:
+            parts.append(f"• 반경 300m 상권: {store_brief} 등 밀집")
+        if include_diag and diag_short:
+            parts.append(f"• 핵심 진단: {diag_short}")
+
+        parts.append("")
+        parts.append("■ 추천 업종 TOP 3 (인허가·수익성 검토)")
+        parts.extend(t3)
+
+        parts.append("")
+        parts.append("■ 현장 포인트 & 신소장 한마디")
+        if memo_clean:
+            parts.append(f"• 현장 메모: {memo_clean}")
+        if comment_short:
+            parts.append(f"• {_trim_sentence(report.get('신소장_총평', ''), comment_limit)}")
+        parts.append("")
+        parts.append("부산 사상구 참좋은공인중개사사무소 | 황금터잡이 신소장")
+        parts.append("※ 서류 확인 및 현장 안내 편하게 문의 주세요.")
+        return _sanitize_no_pyeong("\n".join(parts))
+
+    # 900자 내외(목표 800~960자)로 자동 길이 조절
+    text = _assemble(comment_limit=125, reason_limit=68, include_diag=True)
+    if len(text) > 980:
+        text = _assemble(comment_limit=100, reason_limit=52, include_diag=False)
+    if len(text) > 980:
+        text = _assemble(comment_limit=75, reason_limit=40, include_diag=False)
+
+    return text

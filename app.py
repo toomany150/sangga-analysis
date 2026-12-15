@@ -20,6 +20,7 @@ from pypdf import PdfReader
 
 from api_service import run_stage2_external_analysis
 from report_service import (
+    build_daangn_summary_text,
     build_naver_blog_html,
     build_sangga_ad_summary_text,
     generate_stage3_ai_report,
@@ -76,6 +77,7 @@ def init_session_state() -> None:
         "stage3_error": "",
         "blog_html": "",
         "sangga_ad_text": "",
+        "daangn_text": "",
         "analysis_status": None,  # "success" | "no_api_key" | "error"
         "analysis_message": "",
         "field_memo": "",
@@ -95,6 +97,7 @@ def reset_analysis_state() -> None:
     st.session_state["stage3_error"] = ""
     st.session_state["blog_html"] = ""
     st.session_state["sangga_ad_text"] = ""
+    st.session_state["daangn_text"] = ""
     st.session_state["analysis_status"] = None
     st.session_state["analysis_message"] = ""
     st.session_state["field_memo"] = ""
@@ -857,11 +860,12 @@ def render_stage3_results(
     report: Optional[dict[str, Any]],
     blog_html: str,
     sangga_ad_text: str,
+    daangn_text: str,
     stage3_error: str,
     field_memo: str,
     current_gemini_key: str,
 ) -> None:
-    """3단계 AI 종합 상권 분석 리포트, 네이버 블로그용 HTML 미리보기/다운로드, gemini-sangga-ad 요약 텍스트를 표시합니다."""
+    """3단계 AI 종합 상권 분석 리포트, 당근 900자 요약, 네이버 블로그용 HTML, gemini-sangga-ad 요약 텍스트를 표시합니다."""
     st.divider()
 
     hdr_col1, hdr_col2 = st.columns([3.2, 1.0])
@@ -894,9 +898,16 @@ def render_stage3_results(
                             report=new_report,
                             field_memo=field_memo,
                         )
+                        new_daangn_text = build_daangn_summary_text(
+                            parsed_result=parsed_result,
+                            stage2_result=stage2_result,
+                            report=new_report,
+                            field_memo=field_memo,
+                        )
                         st.session_state["stage3_report"] = new_report
                         st.session_state["blog_html"] = new_html
                         st.session_state["sangga_ad_text"] = new_ad_text
+                        st.session_state["daangn_text"] = new_daangn_text
                         st.session_state["stage3_error"] = ""
                         st.rerun()
                     except Exception as exc:
@@ -950,46 +961,80 @@ def render_stage3_results(
 
         st.info(f"💼 **황금터잡이 신소장 핵심 총평**\n\n{report.get('신소장_총평', '')}")
 
-    # 출력물 A: 네이버 블로그 붙여넣기용 HTML 미리보기 & 다운로드
+    ledger = parsed_result.get("building_ledger", {})
+    loc_slug = _safe_filename_slug(
+        ledger.get("지번주소") or parsed_result.get("html_info", {}).get("소재지", "")
+    )
+    today_str = datetime.now().strftime("%Y%m%d")
+
+    # 출력물 (당근 900자 요약 / 블로그 HTML / 스킬 요약)을 한눈에 고를 수 있는 탭 구성
+    if not daangn_text:
+        daangn_text = build_daangn_summary_text(
+            parsed_result=parsed_result,
+            stage2_result=stage2_result,
+            report=report,
+            field_memo=field_memo,
+        )
+
     with st.container(border=True):
-        st.markdown("#### 출력물 A. 네이버 블로그 붙여넣기용 [상가 상권 및 추천 업종 TOP 3 분석표]")
-        st.caption(
-            "아래 파란색 버튼을 클릭한 뒤 네이버 블로그 스마트에디터에 Ctrl+V로 붙여넣거나, "
-            "완성된 HTML 파일을 다운로드해 사용하세요."
+        st.markdown("#### 📦 최종 출력물 선택 (당근 900자 요약 · 네이버 블로그 HTML · 스킬 입력용)")
+        out_tab_daangn, out_tab_blog, out_tab_skill = st.tabs(
+            [
+                "🥕 당근마켓용 핵심 요약 (900자 내외)",
+                "🌐 네이버 블로그용 HTML 분석표",
+                "📋 gemini-sangga-ad 3·4단계 입력용",
+            ]
         )
 
-        ledger = parsed_result.get("building_ledger", {})
-        loc_slug = _safe_filename_slug(
-            ledger.get("지번주소") or parsed_result.get("html_info", {}).get("소재지", "")
-        )
-        today_str = datetime.now().strftime("%Y%m%d")
+        with out_tab_daangn:
+            char_total = len(daangn_text)
+            char_nospace = len(re.sub(r"\s+", "", daangn_text))
+            st.badge(
+                f"공백 포함 {char_total:,}자 / 공백 제외 {char_nospace:,}자 (당근 권장 900자 내외)",
+                color="orange",
+            )
+            st.caption(
+                "핵심 매물 조건·입지 팩트·추천 업종 TOP 3만 900자 내외로 압축했습니다. "
+                "우측 상단 복사 아이콘을 눌러 당근마켓에 바로 붙여넣으세요."
+            )
+            st.code(daangn_text, language="text")
+            st.download_button(
+                label="🥕 당근마켓용 핵심 요약 다운로드 (.txt)",
+                data=daangn_text.encode("utf-8"),
+                file_name=f"당근요약_{loc_slug}_{today_str}.txt",
+                mime="text/plain",
+                type="primary",
+                width="stretch",
+            )
 
-        st.download_button(
-            label="💾 네이버 블로그용 상권분석표 HTML 다운로드 (.html)",
-            data=blog_html.encode("utf-8"),
-            file_name=f"상권분석표_{loc_slug}_{today_str}.html",
-            mime="text/html",
-            type="primary",
-            width="stretch",
-        )
+        with out_tab_blog:
+            st.caption(
+                "아래 파란색 버튼을 클릭한 뒤 네이버 블로그 스마트에디터에 Ctrl+V로 붙여넣거나, "
+                "완성된 HTML 파일을 다운로드해 사용하세요."
+            )
+            st.download_button(
+                label="💾 네이버 블로그용 상권분석표 HTML 다운로드 (.html)",
+                data=blog_html.encode("utf-8"),
+                file_name=f"상권분석표_{loc_slug}_{today_str}.html",
+                mime="text/html",
+                type="primary",
+                width="stretch",
+            )
+            components.html(blog_html, height=1180, scrolling=True)
 
-        components.html(blog_html, height=1180, scrolling=True)
-
-    # 출력물 B: 'gemini-sangga-ad' 스킬 3·4단계 입력용 요약 텍스트
-    with st.container(border=True):
-        st.markdown("#### 출력물 B. `gemini-sangga-ad` 스킬 3·4단계 입력용 요약 텍스트")
-        st.caption(
-            "코드 박스 우측 상단의 복사 버튼을 눌러 `gemini-sangga-ad` 스킬의 "
-            "3단계(상권분석 데이터)·4단계(신소장 인사이트)에 그대로 붙여넣으세요."
-        )
-        st.code(sangga_ad_text, language="markdown")
-        st.download_button(
-            label="📄 gemini-sangga-ad 3·4단계 요약 텍스트 다운로드 (.txt)",
-            data=sangga_ad_text.encode("utf-8"),
-            file_name=f"sangga_ad_3_4단계_{loc_slug}_{today_str}.txt",
-            mime="text/plain",
-            width="stretch",
-        )
+        with out_tab_skill:
+            st.caption(
+                "코드 박스 우측 상단의 복사 버튼을 눌러 `gemini-sangga-ad` 스킬의 "
+                "3단계(상권분석 데이터)·4단계(신소장 인사이트)에 그대로 붙여넣으세요."
+            )
+            st.code(sangga_ad_text, language="markdown")
+            st.download_button(
+                label="📄 gemini-sangga-ad 3·4단계 요약 텍스트 다운로드 (.txt)",
+                data=sangga_ad_text.encode("utf-8"),
+                file_name=f"sangga_ad_3_4단계_{loc_slug}_{today_str}.txt",
+                mime="text/plain",
+                width="stretch",
+            )
 
 
 def render_raw_text_preview(raw_data: dict[str, Any], expanded: bool = False) -> None:
@@ -1356,6 +1401,7 @@ if run_integrated:
             stage3_report_dict: Optional[dict[str, Any]] = None
             blog_html_str = ""
             sangga_ad_str = ""
+            daangn_str = ""
             stage3_err = ""
             try:
                 stage3_report_dict = generate_stage3_ai_report(
@@ -1378,6 +1424,12 @@ if run_integrated:
                     report=stage3_report_dict,
                     field_memo=raw_now["field_memo"],
                 )
+                daangn_str = build_daangn_summary_text(
+                    parsed_result=parsed_dict,
+                    stage2_result=stage2_res,
+                    report=stage3_report_dict,
+                    field_memo=raw_now["field_memo"],
+                )
             except Exception as exc:
                 stage3_err = str(exc)
 
@@ -1387,6 +1439,7 @@ if run_integrated:
             st.session_state["stage3_report"] = stage3_report_dict
             st.session_state["blog_html"] = blog_html_str
             st.session_state["sangga_ad_text"] = sangga_ad_str
+            st.session_state["daangn_text"] = daangn_str
             st.session_state["stage3_error"] = stage3_err
             st.session_state["analysis_status"] = "success"
             st.session_state["analysis_message"] = (
@@ -1408,6 +1461,7 @@ stage2_result = st.session_state["stage2_result"]
 stage3_report = st.session_state["stage3_report"]
 blog_html = st.session_state["blog_html"]
 sangga_ad_text = st.session_state["sangga_ad_text"]
+daangn_text = st.session_state["daangn_text"]
 stage3_error = st.session_state["stage3_error"]
 
 if status == "no_api_key" and raw_data:
@@ -1449,6 +1503,7 @@ elif status == "success" and parsed_result and raw_data:
         report=stage3_report,
         blog_html=blog_html,
         sangga_ad_text=sangga_ad_text,
+        daangn_text=daangn_text,
         stage3_error=stage3_error,
         field_memo=raw_data.get("field_memo", ""),
         current_gemini_key=gemini_api_key,
