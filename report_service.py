@@ -9,7 +9,8 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
 
-GEMINI_MODEL_NAME = "gemini-2.5-flash"
+GEMINI_MODEL_NAME = "gemini-3.5-flash"
+GEMINI_FALLBACK_MODELS = ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-flash-latest")
 
 # 비법정 단위 '평' 탐지 패턴 (평균/평가/평일 등 일반 한글 단어는 제외)
 PYEONG_UNIT_PATTERN = re.compile(
@@ -213,16 +214,29 @@ def generate_stage3_ai_report(
         f"{json.dumps(context_payload, ensure_ascii=False, indent=2)}"
     )
 
-    response = client.models.generate_content(
-        model=GEMINI_MODEL_NAME,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            temperature=0.2,
-            response_mime_type="application/json",
-            response_schema=CommercialReportResult,
-        ),
-    )
+    response = None
+    last_error: Optional[Exception] = None
+    for model_name in GEMINI_FALLBACK_MODELS:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    temperature=0.2,
+                    response_mime_type="application/json",
+                    response_schema=CommercialReportResult,
+                ),
+            )
+            break
+        except Exception as exc:
+            last_error = exc
+            if "404" in str(exc) or "NOT_FOUND" in str(exc) or "503" in str(exc):
+                continue
+            raise
+
+    if response is None:
+        raise last_error or RuntimeError("Gemini API 호출에 실패했습니다.")
 
     parsed: Optional[CommercialReportResult] = None
     if getattr(response, "parsed", None) is not None:

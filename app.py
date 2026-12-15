@@ -38,7 +38,8 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-GEMINI_MODEL_NAME = "gemini-2.5-flash"
+GEMINI_MODEL_NAME = "gemini-3.5-flash"
+GEMINI_FALLBACK_MODELS = ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-flash-latest")
 
 # HTML 줄바꿈 방지 및 보이지 않는 유니코드 제어 문자 제거 패턴
 INVISIBLE_UNICODE_PATTERN = re.compile(r"[\u2060\u200b\u200c\u200d\ufeff\u00ad]")
@@ -378,16 +379,29 @@ def extract_structured_data_with_gemini(
         f"{memo_section}\n"
     )
 
-    response = client.models.generate_content(
-        model=GEMINI_MODEL_NAME,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            temperature=0.0,
-            response_mime_type="application/json",
-            response_schema=DocumentExtractionResult,
-        ),
-    )
+    response = None
+    last_error: Optional[Exception] = None
+    for model_name in GEMINI_FALLBACK_MODELS:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    temperature=0.0,
+                    response_mime_type="application/json",
+                    response_schema=DocumentExtractionResult,
+                ),
+            )
+            break
+        except Exception as exc:
+            last_error = exc
+            if "404" in str(exc) or "NOT_FOUND" in str(exc) or "503" in str(exc):
+                continue
+            raise
+
+    if response is None:
+        raise last_error or RuntimeError("Gemini API 호출에 실패했습니다.")
 
     parsed: Optional[DocumentExtractionResult] = None
     if getattr(response, "parsed", None) is not None:
