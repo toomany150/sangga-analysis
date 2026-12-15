@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
+import math
 import re
 import xml.etree.ElementTree as ET
 from typing import Any, Optional
@@ -13,6 +15,7 @@ import requests
 KAKAO_ADDRESS_URL = "https://dapi.kakao.com/v2/local/search/address.json"
 KAKAO_KEYWORD_URL = "https://dapi.kakao.com/v2/local/search/keyword.json"
 KAKAO_CATEGORY_URL = "https://dapi.kakao.com/v2/local/search/category.json"
+KAKAO_COORD2REGION_URL = "https://dapi.kakao.com/v2/local/geo/coord2regioncode.json"
 
 SDSC_STORE_RADIUS_URL = (
     "https://apis.data.go.kr/B553077/api/open/sdsc2/storeListInRadius"
@@ -22,6 +25,21 @@ LAND_USE_AR_URL = (
 )
 BLD_JIJIGU_URL = (
     "https://apis.data.go.kr/1613000/BldRgstHubService/getBrJijiguInfo"
+)
+BLD_RECAP_TITLE_URL = (
+    "https://apis.data.go.kr/1613000/BldRgstHubService/getBrRecapTitleInfo"
+)
+BLD_TITLE_URL = (
+    "https://apis.data.go.kr/1613000/BldRgstHubService/getBrTitleInfo"
+)
+TAGO_BUS_STOP_URL = (
+    "https://apis.data.go.kr/1613000/BusSttnInfoInqireService/getCrdntPrxmtSttnList"
+)
+MOIS_ADMM_POP_URL = (
+    "https://apis.data.go.kr/1741000/admmPpltnHhStus/selectAdmmPpltnHhStus"
+)
+MOIS_STDG_POP_URL = (
+    "https://apis.data.go.kr/1741000/stdgPpltnHhStus/selectStdgPpltnHhStus"
 )
 VWORLD_LAND_USE_URL = "https://api.vworld.kr/ned/data/getLandUseAttr"
 
@@ -997,7 +1015,628 @@ def fetch_land_use_by_pnu(
 
 
 # -----------------------------------------------------------------------------
-# 4. 2단계 전체 파이프라인 통합 오케스트레이터
+# 4. 4단계 확장: 정밀 배후·교통·인구 입지 분석
+#    (반경 500m 아파트·주거 배후 세대수 / 버스정류장 수 / 행정동 인구통계)
+# -----------------------------------------------------------------------------
+def _haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> int:
+    """두 WGS84 좌표 간 직선 거리를 미터(m) 단위로 계산합니다."""
+    r_earth = 6371000.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = (
+        math.sin(dp / 2.0) ** 2
+        + math.cos(p1) * math.cos(p2) * math.sin(dl / 2.0) ** 2
+    )
+    return int(round(2.0 * r_earth * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))))
+
+
+def fetch_admin_region_kakao(
+    kakao_api_key: str,
+    x: float,
+    y: float,
+) -> dict[str, Any]:
+    """좌표 기준으로 법정동(B)과 행정동(H) 10자리 코드 및 명칭을 조회합니다."""
+    api_key = (kakao_api_key or "").strip()
+    if not api_key:
+        return {"success": False, "error": "KAKAO_REST_API_KEY가 설정되지 않았습니다."}
+
+    try:
+        resp = requests.get(
+            KAKAO_COORD2REGION_URL,
+            headers={"Authorization": f"KakaoAK {api_key}"},
+            params={"x": str(x), "y": str(y)},
+            timeout=DEFAULT_TIMEOUT,
+        )
+        resp.raise_for_status()
+        docs = resp.json().get("documents") or []
+        b_doc = next((d for d in docs if d.get("region_type") == "B"), {})
+        h_doc = next((d for d in docs if d.get("region_type") == "H"), {})
+        return {
+            "success": bool(b_doc or h_doc),
+            "b_code": str(b_doc.get("code") or ""),
+            "b_name": str(b_doc.get("address_name") or ""),
+            "h_code": str(h_doc.get("code") or ""),
+            "h_name": str(h_doc.get("address_name") or ""),
+            "sido": str(h_doc.get("region_1depth_name") or b_doc.get("region_1depth_name") or ""),
+            "sigungu": str(h_doc.get("region_2depth_name") or b_doc.get("region_2depth_name") or ""),
+            "dong": str(h_doc.get("region_3depth_name") or b_doc.get("region_3depth_name") or ""),
+            "error": None,
+        }
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+def _is_valid_residential_doc(doc: dict[str, Any]) -> tuple[bool, str]:
+    """카카오 장소 검색 결과가 실제 주거단지(아파트/오피스텔/주상복합 등)인지 필터링합니다."""
+    cat = str(doc.get("category_name") or "")
+    name = str(doc.get("place_name") or "")
+    exclude_keywords = (
+        "공인중개사",
+        "부동산중개",
+        "관리사무소",
+        "주차장",
+        "상가",
+        "놀이터",
+        "어린이집",
+        "경로당",
+        "입구",
+        "후문",
+        "정문",
+        "모델하우스",
+        "분양사무실",
+    )
+    if any(ex in name or ex in cat for ex in exclude_keywords):
+        return False, ""
+
+    if "주거시설" in cat or "아파트" in cat or "오피스텔" in cat or "도시형생활주택" in cat:
+        if "오피스텔" in cat or "오피스텔" in name:
+            return True, "오피스텔"
+        if "도시형생활주택" in cat:
+            return True, "도시형생활주택"
+        if "주상복합" in cat or "주상복합" in name:
+            return True, "주상복합"
+        return True, "아파트"
+
+    return False, ""
+
+
+def _lookup_parcel_households(
+    kakao_api_key: str,
+    decoded_data_key: str,
+    jibun_address: str,
+    has_officetel: bool,
+) -> tuple[int, int, bool]:
+    """지번 주소에 대해 건축HUB(총괄표제부→표제부)로 실측 공동주택 세대수(hhldCnt)와 오피스텔 호수(hoCnt)를 조회합니다."""
+    if not decoded_data_key or not jibun_address:
+        return 0, 0, False
+
+    try:
+        r_addr = requests.get(
+            KAKAO_ADDRESS_URL,
+            headers={"Authorization": f"KakaoAK {kakao_api_key}"},
+            params={"query": jibun_address, "size": 1},
+            timeout=8,
+        )
+        if not r_addr.ok:
+            return 0, 0, False
+        docs = r_addr.json().get("documents") or []
+        if not docs:
+            return 0, 0, False
+
+        addr_obj = docs[0].get("address") or {}
+        b_code = str(addr_obj.get("b_code") or "")
+        main_no = str(addr_obj.get("main_address_no") or "").strip()
+        sub_no = str(addr_obj.get("sub_address_no") or "").strip()
+        if len(b_code) != 10 or not main_no.isdigit():
+            return 0, 0, False
+
+        sigungu_cd = b_code[:5]
+        bjdong_cd = b_code[5:10]
+        plat_gb_cd = "1" if addr_obj.get("mountain_yn") == "Y" else "0"
+        bun = main_no.zfill(4)
+        ji = sub_no.zfill(4) if sub_no.isdigit() else "0000"
+
+        for endpoint in (BLD_RECAP_TITLE_URL, BLD_TITLE_URL):
+            r_bld = requests.get(
+                endpoint,
+                params={
+                    "serviceKey": decoded_data_key,
+                    "sigunguCd": sigungu_cd,
+                    "bjdongCd": bjdong_cd,
+                    "platGbCd": plat_gb_cd,
+                    "bun": bun,
+                    "ji": ji,
+                    "_type": "json",
+                    "numOfRows": "30",
+                    "pageNo": "1",
+                },
+                timeout=8,
+            )
+            if not r_bld.ok:
+                continue
+            data = r_bld.json()
+            items_wrap = ((data.get("response") or {}).get("body") or {}).get("items") or {}
+            items = items_wrap.get("item") if isinstance(items_wrap, dict) else items_wrap
+            if isinstance(items, dict):
+                items = [items]
+            if not items:
+                continue
+
+            hhld_total = sum(int(item.get("hhldCnt") or 0) for item in items)
+            fmly_total = sum(int(item.get("fmlyCnt") or 0) for item in items)
+            ho_total = sum(int(item.get("hoCnt") or 0) for item in items)
+
+            households = hhld_total if hhld_total > 0 else fmly_total
+            # 상가 호수 혼입 방지를 위해 오피스텔/도시형생활주택 필지일 때만 hoCnt를 오피스텔 호수로 집계
+            officetel_units = ho_total if has_officetel else (ho_total if households == 0 else 0)
+            if households > 0 or officetel_units > 0:
+                return households, officetel_units, True
+    except Exception:
+        pass
+
+    return 0, 0, False
+
+
+def fetch_residential_backdrop_500m(
+    kakao_api_key: str,
+    data_go_kr_key: str,
+    x: float,
+    y: float,
+    radius: int = 500,
+    max_lookup_parcels: int = 18,
+) -> dict[str, Any]:
+    """반경 500m 내 아파트·오피스텔·주거단지를 탐색하고 건축물대장 API로 실측 배후 세대수를 집계합니다."""
+    k_key = (kakao_api_key or "").strip()
+    if not k_key:
+        return {
+            "success": False,
+            "complex_count": 0,
+            "verified_complex_count": 0,
+            "total_households": 0,
+            "total_officetel_units": 0,
+            "total_residential_units": 0,
+            "rows": [],
+            "source_label": "미실행",
+            "error": "KAKAO_REST_API_KEY가 설정되지 않았습니다.",
+        }
+
+    headers = {"Authorization": f"KakaoAK {k_key}"}
+    # 지번 주소 단위로 중복 합병 (예: 동일 필지 내 아파트+오피스텔 중복 집계 방지)
+    parcels: dict[str, dict[str, Any]] = {}
+
+    for query in ("아파트", "오피스텔"):
+        for page in (1, 2):
+            try:
+                resp = requests.get(
+                    KAKAO_KEYWORD_URL,
+                    headers=headers,
+                    params={
+                        "query": query,
+                        "x": str(x),
+                        "y": str(y),
+                        "radius": str(radius),
+                        "size": "15",
+                        "page": str(page),
+                        "sort": "distance",
+                    },
+                    timeout=DEFAULT_TIMEOUT,
+                )
+                if not resp.ok:
+                    break
+                payload = resp.json()
+                docs = payload.get("documents") or []
+                for doc in docs:
+                    ok, res_type = _is_valid_residential_doc(doc)
+                    if not ok:
+                        continue
+                    addr = (doc.get("address_name") or "").strip()
+                    name = (doc.get("place_name") or "").strip()
+                    dist = int(doc["distance"]) if str(doc.get("distance", "")).isdigit() else radius
+                    key = addr if addr else name
+                    if not key:
+                        continue
+
+                    if key not in parcels:
+                        parcels[key] = {
+                            "names": [name],
+                            "types": [res_type],
+                            "distance": dist,
+                            "address": addr,
+                        }
+                    else:
+                        if name and name not in parcels[key]["names"]:
+                            parcels[key]["names"].append(name)
+                        if res_type and res_type not in parcels[key]["types"]:
+                            parcels[key]["types"].append(res_type)
+                        parcels[key]["distance"] = min(parcels[key]["distance"], dist)
+
+                if (payload.get("meta") or {}).get("is_end", True):
+                    break
+            except Exception:
+                break
+
+    sorted_parcels = sorted(parcels.values(), key=lambda p: p["distance"])
+    decoded_data_key = decode_data_go_kr_key(data_go_kr_key)
+
+    target_parcels = sorted_parcels[:max_lookup_parcels]
+    lookup_results: dict[int, tuple[int, int, bool]] = {}
+
+    if decoded_data_key and target_parcels:
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            futs = {
+                executor.submit(
+                    _lookup_parcel_households,
+                    k_key,
+                    decoded_data_key,
+                    p["address"],
+                    any(t in ("오피스텔", "도시형생활주택") for t in p["types"]),
+                ): idx
+                for idx, p in enumerate(target_parcels)
+            }
+            for fut in as_completed(futs):
+                idx = futs[fut]
+                try:
+                    lookup_results[idx] = fut.result()
+                except Exception:
+                    lookup_results[idx] = (0, 0, False)
+
+    rows: list[dict[str, Any]] = []
+    total_households = 0
+    total_officetel_units = 0
+    verified_count = 0
+
+    for idx, p in enumerate(target_parcels):
+        hhld, off_cnt, verified = lookup_results.get(idx, (0, 0, False))
+        if verified:
+            verified_count += 1
+        total_households += hhld
+        total_officetel_units += off_cnt
+
+        display_name = " / ".join(p["names"][:2])
+        display_type = "·".join(p["types"])
+        rows.append(
+            {
+                "주거단지명": display_name,
+                "유형": display_type,
+                "거리(m)": p["distance"],
+                "공동주택 세대수": hhld,
+                "오피스텔·호수": off_cnt,
+                "지번 주소": p["address"] or "-",
+            }
+        )
+
+    total_units = total_households + total_officetel_units
+    return {
+        "success": len(sorted_parcels) > 0,
+        "complex_count": len(sorted_parcels),
+        "analyzed_complex_count": len(target_parcels),
+        "verified_complex_count": verified_count,
+        "total_households": total_households,
+        "total_officetel_units": total_officetel_units,
+        "total_residential_units": total_units,
+        "rows": rows,
+        "source_label": (
+            "카카오 반경 500m 주거단지 + 공공데이터 건축HUB(표제부) 실측 세대수"
+            if verified_count > 0
+            else "카카오 반경 500m 주거단지 탐색"
+        ),
+        "error": None,
+    }
+
+
+def fetch_bus_stops_nearby(
+    data_go_kr_key: str,
+    kakao_api_key: str,
+    x: float,
+    y: float,
+) -> dict[str, Any]:
+    """반경 300m·500m 내 버스정류장 수와 주요 정류장명을 조회합니다 (국토부 TAGO API 우선)."""
+    decoded_key = decode_data_go_kr_key(data_go_kr_key)
+    tago_error: Optional[str] = None
+
+    # 1순위: 공공데이터포털 국토교통부 TAGO 좌표기반 근접 버스정류소 조회
+    if decoded_key:
+        try:
+            resp = requests.get(
+                TAGO_BUS_STOP_URL,
+                params={
+                    "serviceKey": decoded_key,
+                    "gpsLati": str(y),
+                    "gpsLong": str(x),
+                    "_type": "json",
+                    "numOfRows": "60",
+                    "pageNo": "1",
+                },
+                timeout=DEFAULT_TIMEOUT,
+            )
+            if not resp.ok:
+                raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:150]}")
+            data = resp.json()
+            if "OpenAPI_ServiceResponse" in data:
+                hdr = data["OpenAPI_ServiceResponse"].get("cmmMsgHeader", {})
+                raise RuntimeError(
+                    f"코드 {hdr.get('returnReasonCode', '')}: {hdr.get('returnAuthMsg') or hdr.get('errMsg')}"
+                )
+            header = (data.get("response") or {}).get("header") or {}
+            if header.get("resultCode") not in (None, "00"):
+                raise RuntimeError(f"{header.get('resultCode')}: {header.get('resultMsg')}")
+
+            items_wrap = ((data.get("response") or {}).get("body") or {}).get("items") or {}
+            items = items_wrap.get("item") if isinstance(items_wrap, dict) else items_wrap
+            if isinstance(items, dict):
+                items = [items]
+
+            stops: list[dict[str, Any]] = []
+            seen_ids: set[str] = set()
+            for item in items or []:
+                node_id = str(item.get("nodeid") or "")
+                node_nm = str(item.get("nodenm") or "").strip()
+                if not node_nm or (node_id and node_id in seen_ids):
+                    continue
+                if node_id:
+                    seen_ids.add(node_id)
+                try:
+                    lat = float(item["gpslati"])
+                    lon = float(item["gpslong"])
+                    dist = _haversine_meters(y, x, lat, lon)
+                except Exception:
+                    dist = 500
+                if dist <= 500:
+                    stops.append(
+                        {
+                            "정류장명": node_nm,
+                            "정류장번호": str(item.get("nodeno") or "-"),
+                            "거리(m)": dist,
+                        }
+                    )
+
+            stops.sort(key=lambda s: s["거리(m)"])
+            cnt_300 = sum(1 for s in stops if s["거리(m)"] <= 300)
+            cnt_500 = len(stops)
+            top_names = [f"{s['정류장명']} ({s['거리(m)']}m)" for s in stops[:6]]
+
+            return {
+                "success": True,
+                "source": "tago_public_data",
+                "source_label": "공공데이터포털 국토교통부(TAGO) 버스정류소정보 API",
+                "count_300m": cnt_300,
+                "count_500m": cnt_500,
+                "major_names": top_names,
+                "rows": stops[:15],
+                "needs_api_activation": False,
+                "notice": "",
+            }
+        except Exception as exc:
+            tago_error = str(exc)
+    else:
+        tago_error = "DATA_GO_KR_API_KEY가 설정되지 않았습니다."
+
+    # 보조 조회: 카카오 로컬에서 버스터미널/환승센터/심야정류소 확인
+    transit_hubs: list[str] = []
+    if (kakao_api_key or "").strip():
+        headers = {"Authorization": f"KakaoAK {kakao_api_key.strip()}"}
+        for q in ("버스정류소", "버스터미널", "환승센터"):
+            try:
+                r = requests.get(
+                    KAKAO_KEYWORD_URL,
+                    headers=headers,
+                    params={"query": q, "x": str(x), "y": str(y), "radius": "500", "size": "5", "sort": "distance"},
+                    timeout=6,
+                )
+                if r.ok:
+                    for doc in r.json().get("documents") or []:
+                        nm = (doc.get("place_name") or "").strip()
+                        cat = (doc.get("category_name") or "").strip()
+                        dist = doc.get("distance") or ""
+                        if (
+                            nm
+                            and ("교통,수송" in cat or "정류" in cat or "터미널" in cat)
+                            and ("버스" in nm or "터미널" in nm or "환승" in nm or "정류" in nm)
+                        ):
+                            label = f"{nm} ({dist}m)" if dist else nm
+                            if label not in transit_hubs:
+                                transit_hubs.append(label)
+            except Exception:
+                pass
+
+    return {
+        "success": False,
+        "source": "tago_pending",
+        "source_label": "TAGO 버스정류소 API 활용신청 대기",
+        "count_300m": None,
+        "count_500m": None,
+        "major_names": transit_hubs[:5],
+        "rows": [],
+        "needs_api_activation": True,
+        "notice": (
+            "공공데이터포털에서 `국토교통부_(TAGO)_버스정류소정보` 활용신청(무료·자동승인)을 추가하시면 "
+            "기존 DATA_GO_KR_API_KEY 그대로 반경 300m·500m 정밀 버스정류장 수가 자동 표시됩니다."
+        ),
+        "error": tago_error,
+    }
+
+
+def _recent_yyyymm_candidates(months_back: int = 5) -> list[str]:
+    """통계 공표 시차를 고려해 최근 N개월의 YYYYMM 목록을 반환합니다."""
+    now = datetime.now()
+    y, m = now.year, now.month
+    result: list[str] = []
+    for _ in range(months_back):
+        m -= 1
+        if m == 0:
+            m = 12
+            y -= 1
+        result.append(f"{y:04d}{m:02d}")
+    return result
+
+
+def _parse_int_safe(val: Any) -> int:
+    digits = re.sub(r"[^\d]", "", str(val or ""))
+    return int(digits) if digits else 0
+
+
+def fetch_admin_dong_population(
+    data_go_kr_key: str,
+    region_info: dict[str, Any],
+) -> dict[str, Any]:
+    """행정동 코드 기반으로 행정안전부 주민등록 인구 및 세대현황을 조회합니다."""
+    h_code = str(region_info.get("h_code") or "")
+    b_code = str(region_info.get("b_code") or "")
+    h_name = str(region_info.get("h_name") or region_info.get("b_name") or "")
+
+    decoded_key = decode_data_go_kr_key(data_go_kr_key)
+    if not decoded_key or (not h_code and not b_code):
+        return {
+            "success": False,
+            "source": "skipped",
+            "source_label": "미조회",
+            "h_code": h_code,
+            "h_name": h_name,
+            "stats": None,
+            "needs_api_activation": not bool(decoded_key),
+            "notice": "행정동 코드 또는 DATA_GO_KR_API_KEY가 없어 행정동 인구통계를 조회하지 못했습니다.",
+        }
+
+    ym_list = _recent_yyyymm_candidates(4)
+    srch_fr = ym_list[-1]
+    srch_to = ym_list[0]
+
+    endpoints = []
+    if h_code:
+        endpoints.append(
+            (
+                "mois_admm",
+                "행정안전부 행정동별 주민등록 인구·세대현황 API",
+                MOIS_ADMM_POP_URL,
+                {
+                    "serviceKey": decoded_key,
+                    "admmCd": h_code,
+                    "srchFrYm": srch_fr,
+                    "srchToYm": srch_to,
+                    "lv": "3",
+                    "regSeCd": "1",
+                    "type": "JSON",
+                    "numOfRows": "30",
+                    "pageNo": "1",
+                },
+            )
+        )
+    if b_code:
+        endpoints.append(
+            (
+                "mois_stdg",
+                "행정안전부 법정동별 주민등록 인구·세대현황 API",
+                MOIS_STDG_POP_URL,
+                {
+                    "serviceKey": decoded_key,
+                    "stdgCd": b_code,
+                    "srchFrYm": srch_fr,
+                    "srchToYm": srch_to,
+                    "lv": "3",
+                    "regSeCd": "1",
+                    "type": "JSON",
+                    "numOfRows": "30",
+                    "pageNo": "1",
+                },
+            )
+        )
+
+    errors: list[str] = []
+    for src_key, src_label, url, params in endpoints:
+        try:
+            resp = requests.get(url, params=params, timeout=DEFAULT_TIMEOUT)
+            if not resp.ok:
+                errors.append(f"HTTP {resp.status_code}: {resp.text[:140]}")
+                continue
+            data = resp.json()
+            if "OpenAPI_ServiceResponse" in data:
+                hdr = data["OpenAPI_ServiceResponse"].get("cmmMsgHeader", {})
+                errors.append(hdr.get("returnAuthMsg") or hdr.get("errMsg") or "인증 오류")
+                continue
+
+            # 다양한 MOIS 응답 루트 대응 (Response / response / StandAlone)
+            root = data.get("Response") or data.get("response") or data
+            items_container = root.get("items") or (root.get("body") or {}).get("items") or {}
+            items = (
+                items_container.get("item")
+                if isinstance(items_container, dict)
+                else items_container
+            )
+            if isinstance(items, dict):
+                items = [items]
+            if not items:
+                continue
+
+            # 가장 최신 통계년월(statsYm) 항목 선택
+            items_sorted = sorted(
+                items,
+                key=lambda x: str(x.get("statsYm") or x.get("stdrYm") or ""),
+                reverse=True,
+            )
+            latest_ym = str(items_sorted[0].get("statsYm") or items_sorted[0].get("stdrYm") or "")
+            latest_rows = [
+                it for it in items_sorted if str(it.get("statsYm") or it.get("stdrYm") or "") == latest_ym
+            ]
+
+            # lv=3이면 단일 동 합계 행, 통반 행이면 합산
+            if len(latest_rows) == 1:
+                row = latest_rows[0]
+                tot_pop = _parse_int_safe(row.get("totNmprCnt") or row.get("totPpltnCnt"))
+                tot_hh = _parse_int_safe(row.get("hhCnt") or row.get("hshldCnt"))
+                male_pop = _parse_int_safe(row.get("maleNmprCnt") or row.get("malePpltnCnt"))
+                feml_pop = _parse_int_safe(row.get("femlNmprCnt") or row.get("femlPpltnCnt"))
+            else:
+                tot_pop = sum(_parse_int_safe(r.get("totNmprCnt") or r.get("totPpltnCnt")) for r in latest_rows)
+                tot_hh = sum(_parse_int_safe(r.get("hhCnt") or r.get("hshldCnt")) for r in latest_rows)
+                male_pop = sum(_parse_int_safe(r.get("maleNmprCnt") or r.get("malePpltnCnt")) for r in latest_rows)
+                feml_pop = sum(_parse_int_safe(r.get("femlNmprCnt") or r.get("femlPpltnCnt")) for r in latest_rows)
+
+            if tot_pop > 0 or tot_hh > 0:
+                pop_per_hh = round(tot_pop / tot_hh, 2) if tot_hh > 0 else 0.0
+                male_ratio = round((male_pop / tot_pop) * 100, 1) if tot_pop > 0 else 0.0
+                feml_ratio = round((feml_pop / tot_pop) * 100, 1) if tot_pop > 0 else 0.0
+                return {
+                    "success": True,
+                    "source": src_key,
+                    "source_label": src_label,
+                    "h_code": h_code,
+                    "h_name": h_name,
+                    "stats": {
+                        "기준년월": latest_ym,
+                        "행정동명": h_name,
+                        "행정동코드": h_code,
+                        "총_인구수": tot_pop,
+                        "총_세대수": tot_hh,
+                        "세대당_인구": pop_per_hh,
+                        "남자_인구수": male_pop,
+                        "여자_인구수": feml_pop,
+                        "남녀_비율": f"남 {male_ratio}% / 여 {feml_ratio}%",
+                    },
+                    "needs_api_activation": False,
+                    "notice": "",
+                }
+        except Exception as exc:
+            errors.append(str(exc))
+
+    return {
+        "success": False,
+        "source": "mois_pending",
+        "source_label": "행정안전부 인구 API 활용신청 대기",
+        "h_code": h_code,
+        "h_name": h_name,
+        "stats": None,
+        "needs_api_activation": True,
+        "notice": (
+            "공공데이터포털에서 `행정안전부_행정동별(통반단위) 주민등록 인구 및 세대현황` 활용신청(무료·자동승인)을 추가하시면 "
+            f"기존 DATA_GO_KR_API_KEY 그대로 `{h_name}` 실측 인구·세대 통계가 자동 연동됩니다."
+        ),
+        "error": " / ".join(errors[:2]),
+    }
+
+
+# -----------------------------------------------------------------------------
+# 5. 2단계 + 4단계 전체 파이프라인 통합 오케스트레이터
 # -----------------------------------------------------------------------------
 def run_stage2_external_analysis(
     kakao_api_key: str,
@@ -1009,7 +1648,7 @@ def run_stage2_external_analysis(
     has_land_pdf: bool = False,
     vworld_api_key: str = "",
 ) -> dict[str, Any]:
-    """2단계 외부 API(카카오 좌표/집객시설, 상가업소 반경 집계, PNU 토지이용계획)를 일괄 실행합니다."""
+    """외부 API(카카오 좌표/집객시설, 상가업소 반경 집계, PNU 토지이용계획, 4단계 정밀 배후·교통·인구)를 일괄 실행합니다."""
     # 1) 지번 주소 → 위도/경도 좌표 변환
     geocode = geocode_address_kakao(
         kakao_api_key=kakao_api_key,
@@ -1033,12 +1672,18 @@ def run_stage2_external_analysis(
         "kakao_overview": {},
         "fallback_reason": "좌표 변환 실패로 조회하지 못했습니다.",
     }
+    precision_backdrop: dict[str, Any] = {
+        "region": {"success": False},
+        "residential_500m": {"success": False, "rows": [], "complex_count": 0, "total_residential_units": 0},
+        "bus_stops": {"success": False, "count_300m": None, "count_500m": None, "major_names": []},
+        "population": {"success": False, "stats": None},
+    }
 
-    # 2) 좌표 확보 시 집객시설(300m/500m) + 업종별 점포 수(300m/500m/1000m) 병렬 실행
+    # 2) 좌표 확보 시 2단계(집객시설·상권점포) + 4단계(행정동·500m 주거세대수·버스정류장) 병렬 실행
     if geocode["success"] and geocode["x"] is not None and geocode["y"] is not None:
         x_val = float(geocode["x"])
         y_val = float(geocode["y"])
-        with ThreadPoolExecutor(max_workers=2) as executor:
+        with ThreadPoolExecutor(max_workers=5) as executor:
             fut_fac = executor.submit(
                 fetch_kakao_key_facilities, kakao_api_key, x_val, y_val, (300, 500)
             )
@@ -1050,8 +1695,42 @@ def run_stage2_external_analysis(
                 y_val,
                 (300, 500, 1000),
             )
+            fut_region = executor.submit(
+                fetch_admin_region_kakao, kakao_api_key, x_val, y_val
+            )
+            fut_res = executor.submit(
+                fetch_residential_backdrop_500m,
+                kakao_api_key,
+                data_go_kr_key,
+                x_val,
+                y_val,
+                500,
+            )
+            fut_bus = executor.submit(
+                fetch_bus_stops_nearby,
+                data_go_kr_key,
+                kakao_api_key,
+                x_val,
+                y_val,
+            )
+
+            region_info = fut_region.result()
+            fut_pop = executor.submit(
+                fetch_admin_dong_population, data_go_kr_key, region_info
+            )
+
             facilities = fut_fac.result()
             commercial_stores = fut_stores.result()
+            residential_500m = fut_res.result()
+            bus_stops = fut_bus.result()
+            population = fut_pop.result()
+
+            precision_backdrop = {
+                "region": region_info,
+                "residential_500m": residential_500m,
+                "bus_stops": bus_stops,
+                "population": population,
+            }
 
     # 3) 토지이용계획확인서 PDF 미첨부 시 PNU 자동 조회
     land_use_auto: Optional[dict[str, Any]] = None
@@ -1068,4 +1747,5 @@ def run_stage2_external_analysis(
         "facilities": facilities,
         "commercial_stores": commercial_stores,
         "land_use_auto": land_use_auto,
+        "precision_backdrop": precision_backdrop,
     }

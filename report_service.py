@@ -171,6 +171,10 @@ def generate_stage3_ai_report(
     stores_info = (stage2_result or {}).get("commercial_stores") or {}
     store_rows = stores_info.get("rows") or []
     geocode = (stage2_result or {}).get("geocode") or {}
+    backdrop = (stage2_result or {}).get("precision_backdrop") or {}
+    res_500 = backdrop.get("residential_500m") or {}
+    bus_info = backdrop.get("bus_stops") or {}
+    pop_info = backdrop.get("population") or {}
 
     context_payload = {
         "중개대상물정보_HTML": html_info,
@@ -189,6 +193,24 @@ def generate_stage3_ai_report(
         },
         "반경_300m_500m_핵심_집객시설": facilities_rows,
         "반경_200m_이내_학교_감지": schools_200m,
+        "반경_500m_아파트_주거_배후세대수": {
+            "탐색된_단지수": res_500.get("complex_count", 0),
+            "건축물대장_실측_단지수": res_500.get("verified_complex_count", 0),
+            "공동주택_세대수_합계": res_500.get("total_households", 0),
+            "오피스텔_호수_합계": res_500.get("total_officetel_units", 0),
+            "총_배후_주거세대_호수": res_500.get("total_residential_units", 0),
+            "주요_배후단지": (res_500.get("rows") or [])[:8],
+        },
+        "반경_300m_500m_버스정류장": {
+            "조회성공여부": bus_info.get("success", False),
+            "반경_300m_정류장수": bus_info.get("count_300m"),
+            "반경_500m_정류장수": bus_info.get("count_500m"),
+            "주요_정류장_및_교통거점": bus_info.get("major_names") or [],
+        },
+        "행정동_인구통계": pop_info.get("stats") or {
+            "행정동명": pop_info.get("h_name", ""),
+            "상태": "미연동(배후 주거 세대수 및 집객시설 데이터 기준으로 진단)",
+        },
         "반경_300m_500m_1000m_업종별_점포수": {
             "데이터출처": stores_info.get("source_label", ""),
             "비교표": store_rows,
@@ -204,7 +226,8 @@ def generate_stage3_ai_report(
         "2. 면적 단위 엄수: 비법정 단위인 '평'(예: 15평, 20평대, 평당, 평수)을 단 한 번도 사용하지 마세요. 모든 면적은 반드시 제곱미터(㎡)로만 표기하세요.\n"
         "3. 법적·물리적 필터링: 건축물대장의 실제 건축물용도(제1종/제2종근린생활시설, 판매시설 등), 토지이용계획(용도지역, 지구단위계획구역, 상대보호구역/학교정화구역 등), "
         "해당 층수 및 전용면적(㎡), 보증금·월세·관리비 부담 수준을 반드시 반영하여 실제로 인허가와 수익성이 성립하는 추천 업종 TOP 3만 선별하세요.\n"
-        "4. 데이터 인용: 입지 진단 3줄 요약과 수요-공급 갭(Gap)·1·2차 동선 시너지 분석에는 반드시 반경 300m/500m/1,000m 실제 점포 수와 집객시설 수치를 구체적으로 근거로 제시하세요.\n"
+        "4. 정밀 데이터 인용: 입지 진단 3줄 요약과 수요-공급 갭(Gap)·1·2차 동선 시너지 분석에는 반경 300m/500m/1,000m 실제 점포 수, 집객시설 수치와 함께 "
+        "반경 500m 아파트·오피스텔 실측 배후 세대수, 버스정류장/교통 접근성, 행정동 인구통계(존재 시)를 구체적으로 인용해 설득력을 높이세요.\n"
         "5. 서류 불일치 경고가 있거나 반경 200m 이내 학교가 감지된 경우, 리스크_체크사항과 인허가_적합성에 명확히 반영하세요."
     )
 
@@ -380,6 +403,45 @@ def build_naver_blog_html(
 
     data_source_note = stores_info.get("source_label") or "상권 API 집계"
 
+    # 4단계 정밀 배후·교통·인구 요약 줄 생성
+    backdrop = (stage2_result or {}).get("precision_backdrop") or {}
+    res_500 = backdrop.get("residential_500m") or {}
+    bus_info = backdrop.get("bus_stops") or {}
+    pop_info = backdrop.get("population") or {}
+    backdrop_parts: list[str] = []
+
+    if res_500.get("complex_count", 0) > 0:
+        hhld_sum = int(res_500.get("total_households", 0))
+        off_sum = int(res_500.get("total_officetel_units", 0))
+        tot_units = int(res_500.get("total_residential_units", 0))
+        if tot_units > 0:
+            backdrop_parts.append(
+                f"반경 500m 주거배후 {res_500['complex_count']}개 단지 (확인 {tot_units:,}세대·호: 공동주택 {hhld_sum:,}세대 + 오피스텔·호수 {off_sum:,}호)"
+            )
+        else:
+            backdrop_parts.append(f"반경 500m 아파트·오피스텔 {res_500['complex_count']}개 단지 확인")
+
+    if bus_info.get("success"):
+        backdrop_parts.append(
+            f"버스정류장 300m {bus_info.get('count_300m', 0)}개소 / 500m {bus_info.get('count_500m', 0)}개소"
+        )
+    elif bus_info.get("major_names"):
+        backdrop_parts.append(f"인근 대중교통 거점: {', '.join(bus_info['major_names'][:2])}")
+
+    if pop_info.get("success") and pop_info.get("stats"):
+        ps = pop_info["stats"]
+        backdrop_parts.append(
+            f"{ps.get('행정동명', '행정동')} 인구 {int(ps.get('총_인구수', 0)):,}명 / {int(ps.get('총_세대수', 0)):,}세대 ({ps.get('기준년월', '')})"
+        )
+
+    backdrop_box_html = (
+        f'<div style="margin-top:6px; padding:8px 10px; background-color:#FAF8F3; border-left:3px solid #B7791F; font-size:12.5px; color:#1E2229; line-height:1.55;">'
+        f'<span style="color:#B7791F; font-weight:700;">{_wj_html("배후 주거·교통·인구:")}</span> {_wj_html(" · ".join(backdrop_parts))}'
+        f"</div>"
+        if backdrop_parts
+        else ""
+    )
+
     full_html = f"""<!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -434,6 +496,7 @@ def build_naver_blog_html(
           <div style="margin-top:8px; padding:8px 10px; background-color:#F8F9FA; border-left:3px solid #DAA844; font-size:12.5px; color:#374151; line-height:1.55;">
             <span style="color:#B7791F; font-weight:700;">{_wj_html("핵심 집객시설:")}</span> {_wj_html(fac_summary_text)}
           </div>
+          {backdrop_box_html}
         </td>
       </tr>
       <tr>
@@ -624,6 +687,50 @@ def build_sangga_ad_summary_text(
             )
     else:
         lines.append("  - 조회 데이터 없음")
+
+    # 4단계 정밀 배후·교통·인구 데이터 추가
+    backdrop = (stage2_result or {}).get("precision_backdrop") or {}
+    res_500 = backdrop.get("residential_500m") or {}
+    bus_info = backdrop.get("bus_stops") or {}
+    pop_info = backdrop.get("population") or {}
+    lines.append("")
+    lines.append("■ 4단계 정밀 입지·배후 데이터 (500m 주거 세대수 · 버스정류장 · 행정동 인구)")
+    if res_500.get("complex_count", 0) > 0:
+        lines.append(
+            f"  - 반경 500m 주거단지: 총 {res_500['complex_count']}개 단지 "
+            f"(실측 확인 {int(res_500.get('total_residential_units', 0)):,}세대·호 = "
+            f"공동주택 {int(res_500.get('total_households', 0)):,}세대 + 오피스텔·호수 {int(res_500.get('total_officetel_units', 0)):,}호)"
+        )
+        top_res = [
+            f"{r['주거단지명']}({r['거리(m)']}m, {r['공동주택 세대수']}세대/{r['오피스텔·호수']}호)"
+            for r in (res_500.get("rows") or [])[:5]
+        ]
+        if top_res:
+            lines.append(f"    * 주요 단지: {', '.join(top_res)}")
+    else:
+        lines.append("  - 반경 500m 주거단지: 조회 결과 없음")
+
+    if bus_info.get("success"):
+        lines.append(
+            f"  - 버스정류장: 반경 300m {bus_info.get('count_300m', 0)}개소 / 반경 500m {bus_info.get('count_500m', 0)}개소 "
+            f"(주요: {', '.join(bus_info.get('major_names') or ['-'])})"
+        )
+    elif bus_info.get("major_names"):
+        lines.append(f"  - 인근 버스·교통 거점: {', '.join(bus_info['major_names'])}")
+    else:
+        lines.append("  - 버스정류장: TAGO 버스정류소 API 활용신청 대기")
+
+    if pop_info.get("success") and pop_info.get("stats"):
+        ps = pop_info["stats"]
+        lines.append(
+            f"  - 행정동 인구통계 ({ps.get('행정동명', '')}, 기준 {ps.get('기준년월', '')}): "
+            f"총 {int(ps.get('총_인구수', 0)):,}명 / {int(ps.get('총_세대수', 0)):,}세대 "
+            f"(세대당 {ps.get('세대당_인구', 0)}명, {ps.get('남녀_비율', '')})"
+        )
+    else:
+        lines.append(
+            f"  - 행정동 인구통계 ({pop_info.get('h_name', '행정동 미확인')}): 행정안전부 인구 API 활용신청 대기"
+        )
 
     lines.append("")
     lines.append("============================================================")

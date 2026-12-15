@@ -695,6 +695,139 @@ def render_stage2_results(stage2_result: dict[str, Any]) -> None:
                 f"업종별 점포 수 집계 결과가 없습니다: {stores.get('error') or stores.get('fallback_reason', '')}"
             )
 
+    # 4) 4단계 확장: 정밀 배후·교통·인구 입지 분석 (500m 주거 세대수 · 버스정류장 · 행정동 인구)
+    backdrop = stage2_result.get("precision_backdrop") or {}
+    if backdrop:
+        res_500 = backdrop.get("residential_500m") or {}
+        bus_info = backdrop.get("bus_stops") or {}
+        pop_info = backdrop.get("population") or {}
+        region_info = backdrop.get("region") or {}
+
+        with st.container(border=True):
+            st.markdown("#### 4) 정밀 배후·교통·인구 입지 분석 (4단계 확장)")
+
+            b_cols = st.columns(4)
+            with b_cols[0]:
+                st.metric(
+                    "반경 500m 아파트·오피스텔",
+                    f"{int(res_500.get('complex_count', 0)):,}개 단지",
+                    delta=f"실측 {int(res_500.get('verified_complex_count', 0))}개 단지",
+                    border=True,
+                )
+            with b_cols[1]:
+                tot_units = int(res_500.get("total_residential_units", 0))
+                hhld_cnt = int(res_500.get("total_households", 0))
+                off_cnt = int(res_500.get("total_officetel_units", 0))
+                st.metric(
+                    "500m 실측 배후 세대·호수",
+                    f"{tot_units:,}세대·호",
+                    delta=f"공동주택 {hhld_cnt:,} / 오피스텔 {off_cnt:,}",
+                    border=True,
+                )
+            with b_cols[2]:
+                if bus_info.get("success"):
+                    st.metric(
+                        "버스정류장 (300m / 500m)",
+                        f"{bus_info.get('count_300m', 0)}개 / {bus_info.get('count_500m', 0)}개",
+                        delta="TAGO 실측",
+                        border=True,
+                    )
+                else:
+                    hub_cnt = len(bus_info.get("major_names") or [])
+                    st.metric(
+                        "버스정류장 (TAGO)",
+                        f"교통거점 {hub_cnt}곳" if hub_cnt else "API 활용신청 대기",
+                        border=True,
+                    )
+            with b_cols[3]:
+                if pop_info.get("success") and pop_info.get("stats"):
+                    ps = pop_info["stats"]
+                    st.metric(
+                        f"{region_info.get('dong') or '행정동'} 총 인구수",
+                        f"{int(ps.get('총_인구수', 0)):,}명",
+                        delta=f"{int(ps.get('총_세대수', 0)):,}세대",
+                        border=True,
+                    )
+                else:
+                    est_res = int(round(tot_units * 2.1)) if tot_units > 0 else 0
+                    st.metric(
+                        f"{region_info.get('dong') or '행정동'} 배후 추정인구",
+                        f"약 {est_res:,}명" if est_res else "API 활용신청 대기",
+                        delta="500m 실측 세대 기반" if est_res else None,
+                        border=True,
+                    )
+
+            tab_res, tab_bus, tab_pop = st.tabs(
+                [
+                    "🏘️ 반경 500m 아파트·주거 배후 세대수",
+                    "🚌 반경 300m·500m 버스정류장",
+                    "👥 행정동 인구통계",
+                ]
+            )
+
+            with tab_res:
+                st.badge(res_500.get("source_label", "배후 주거 분석"), color="green")
+                res_rows = res_500.get("rows") or []
+                if res_rows:
+                    res_df = pd.DataFrame(res_rows)
+                    st.dataframe(
+                        res_df,
+                        hide_index=True,
+                        width="stretch",
+                        alt="반경 500m 아파트 및 오피스텔 배후 세대수 표",
+                    )
+                else:
+                    st.info("반경 500m 내에서 확인된 아파트·오피스텔 단지가 없습니다.")
+
+            with tab_bus:
+                if bus_info.get("success"):
+                    st.badge(bus_info.get("source_label", "TAGO 버스정류소"), color="green")
+                    st.caption(
+                        f"반경 300m 내 {bus_info.get('count_300m', 0)}개소 · "
+                        f"반경 500m 내 {bus_info.get('count_500m', 0)}개소"
+                    )
+                    bus_rows = bus_info.get("rows") or []
+                    if bus_rows:
+                        st.dataframe(
+                            pd.DataFrame(bus_rows),
+                            hide_index=True,
+                            width="stretch",
+                            alt="반경 500m 이내 버스정류장 목록 표",
+                        )
+                else:
+                    st.badge("TAGO API 활용신청 대기", color="orange")
+                    if bus_info.get("major_names"):
+                        st.write("인근 확인된 주요 버스·환승 거점: " + ", ".join(bus_info["major_names"]))
+                    st.info(bus_info.get("notice") or "국토교통부 TAGO 버스정류소 API 활용신청이 필요합니다.")
+
+            with tab_pop:
+                if pop_info.get("success") and pop_info.get("stats"):
+                    ps = pop_info["stats"]
+                    st.badge(pop_info.get("source_label", "행정안전부 인구 API"), color="green")
+                    pop_df = make_kv_dataframe(
+                        [
+                            ("기준년월", str(ps.get("기준년월", "-"))),
+                            ("행정동명 (코드)", f"{ps.get('행정동명', '-')} ({ps.get('행정동코드', '-')})"),
+                            ("총 인구수", f"{int(ps.get('총_인구수', 0)):,}명"),
+                            ("총 세대수", f"{int(ps.get('총_세대수', 0)):,}세대"),
+                            ("세대당 평균 인구", f"{ps.get('세대당_인구', 0)}명"),
+                            ("남녀 인구 구성", f"남 {int(ps.get('남자_인구수', 0)):,}명 / 여 {int(ps.get('여자_인구수', 0)):,}명 ({ps.get('남녀_비율', '')})"),
+                        ]
+                    )
+                    st.dataframe(
+                        pop_df,
+                        hide_index=True,
+                        width="stretch",
+                        alt="행정동 주민등록 인구 및 세대현황 표",
+                    )
+                else:
+                    st.badge("행정안전부 인구 API 활용신청 대기", color="orange")
+                    if region_info.get("h_name"):
+                        st.caption(
+                            f"식별된 행정동: `{region_info.get('h_name')}` (행정동코드 `{region_info.get('h_code')}`)"
+                        )
+                    st.info(pop_info.get("notice") or "행정안전부 주민등록 인구 API 활용신청이 필요합니다.")
+
 
 def _safe_filename_slug(text: str) -> str:
     """다운로드 파일명용 안전한 문자열을 생성합니다."""
@@ -995,7 +1128,7 @@ if not st.session_state["authenticated"]:
     st.stop()
 
 st.caption(
-    "1단계 서류 추출·교차 검증 → 2단계 카카오·공공데이터 상권/토지이용 API → 3단계 신소장 AI 리포트·블로그 HTML 원클릭 생성"
+    "1단계 서류 추출·검증 → 2·4단계 상권·500m 주거세대수·교통·인구 API → 3단계 신소장 AI 리포트·블로그 HTML 원클릭 생성"
 )
 
 # 교차 검증 경고가 존재할 경우 화면 최상단에 빨간색 st.error 박스로 명확히 표시
@@ -1161,9 +1294,9 @@ if run_integrated:
                 )
                 st.rerun()
 
-            # [Step 3] 2단계: 외부 API 자동 조회 (카카오 + 공공데이터 상권 + PNU 토지이용)
+            # [Step 3] 2·4단계: 외부 API 자동 조회 (카카오 + 공공데이터 상권 + PNU 토지이용 + 500m 주거세대수·버스·행정동 인구)
             status_box.write(
-                "3/4 단계: 카카오 좌표/집객시설, 반경별(300m·500m·1,000m) 상권 업종 및 PNU 토지이용 API 조회 중..."
+                "3/4 단계: 카카오 좌표/집객시설, 300m·500m·1,000m 상권 업종, 500m 주거 배후 세대수·교통·행정동 인구 및 PNU 토지이용 API 조회 중..."
             )
             current_kakao_key = get_secret("KAKAO_REST_API_KEY", "")
             current_data_key = get_secret("DATA_GO_KR_API_KEY", "")
