@@ -49,7 +49,7 @@ st.set_page_config(
 )
 
 GEMINI_MODEL_NAME = "gemini-3.5-flash"
-GEMINI_EXTRACT_MODELS = ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-latest")
+GEMINI_EXTRACT_MODELS = ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-flash-latest")
 GEMINI_FALLBACK_MODELS = ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-flash-latest")
 
 
