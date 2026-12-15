@@ -49,7 +49,32 @@ st.set_page_config(
 )
 
 GEMINI_MODEL_NAME = "gemini-3.5-flash"
+GEMINI_EXTRACT_MODELS = ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-latest")
 GEMINI_FALLBACK_MODELS = ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-flash-latest")
+
+
+@st.cache_data(ttl=3600, max_entries=64, show_spinner=False)
+def cached_stage2_external_analysis(
+    jibun_address: str,
+    road_address: str,
+    html_location: str,
+    pnu_19: str,
+    has_land_pdf: bool,
+    _kakao_api_key: str,
+    _data_go_kr_key: str,
+    _vworld_api_key: str,
+) -> dict[str, Any]:
+    """동일 주소/PNU 재조회 시 1시간 캐시로 즉시 반환하는 외부 API 래퍼."""
+    return run_stage2_external_analysis(
+        kakao_api_key=_kakao_api_key,
+        data_go_kr_key=_data_go_kr_key,
+        jibun_address=jibun_address,
+        road_address=road_address,
+        html_location=html_location,
+        pnu_19=pnu_19,
+        has_land_pdf=has_land_pdf,
+        vworld_api_key=_vworld_api_key,
+    )
 
 # HTML 줄바꿈 방지 및 보이지 않는 유니코드 제어 문자 제거 패턴
 INVISIBLE_UNICODE_PATTERN = re.compile(r"[\u2060\u200b\u200c\u200d\ufeff\u00ad]")
@@ -415,7 +440,7 @@ def extract_structured_data_with_gemini(
 
     response = None
     last_error: Optional[Exception] = None
-    for model_name in GEMINI_FALLBACK_MODELS:
+    for model_name in GEMINI_EXTRACT_MODELS:
         try:
             response = client.models.generate_content(
                 model=model_name,
@@ -425,12 +450,30 @@ def extract_structured_data_with_gemini(
                     temperature=0.0,
                     response_mime_type="application/json",
                     response_schema=DocumentExtractionResult,
+                    thinking_config=types.ThinkingConfig(thinking_level="LOW"),
                 ),
             )
             break
         except Exception as exc:
+            err_s = str(exc)
+            if "400" in err_s or "INVALID_ARGUMENT" in err_s:
+                try:
+                    response = client.models.generate_content(
+                        model=model_name,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(
+                            system_instruction=system_instruction,
+                            temperature=0.0,
+                            response_mime_type="application/json",
+                            response_schema=DocumentExtractionResult,
+                        ),
+                    )
+                    break
+                except Exception as exc2:
+                    last_error = exc2
+                    continue
             last_error = exc
-            if "404" in str(exc) or "NOT_FOUND" in str(exc) or "503" in str(exc):
+            if "404" in err_s or "NOT_FOUND" in err_s or "503" in err_s:
                 continue
             raise
 
@@ -1286,8 +1329,8 @@ if run_integrated:
                 )
                 st.rerun()
 
-            # [Step 2] 1단계 서류 구조화 추출 & 교차 검증
-            status_box.write(f"2/4 단계: Gemini ({GEMINI_MODEL_NAME}) 서류 구조화 추출 및 교차 검증 중...")
+            # [Step 2] 1단계 서류 구조화 추출 & 교차 검증 (flash-lite 고속 추출)
+            status_box.write("2/4 단계: Gemini 고속 서류 구조화 추출 및 교차 검증 중...")
             try:
                 result = extract_structured_data_with_gemini(
                     api_key=current_gemini_key,
@@ -1312,15 +1355,15 @@ if run_integrated:
             )
             ledger_info = parsed_dict["building_ledger"]
             html_info_dict = parsed_dict["html_info"]
-            stage2_res = run_stage2_external_analysis(
-                kakao_api_key=get_secret("KAKAO_REST_API_KEY", ""),
-                data_go_kr_key=get_secret("DATA_GO_KR_API_KEY", ""),
+            stage2_res = cached_stage2_external_analysis(
                 jibun_address=ledger_info.get("지번주소", ""),
                 road_address=ledger_info.get("도로명주소", ""),
                 html_location=html_info_dict.get("소재지", ""),
                 pnu_19=ledger_info.get("고유번호_PNU", ""),
                 has_land_pdf=raw_now["has_land_pdf"],
-                vworld_api_key=get_secret("VWORLD_API_KEY", ""),
+                _kakao_api_key=get_secret("KAKAO_REST_API_KEY", ""),
+                _data_go_kr_key=get_secret("DATA_GO_KR_API_KEY", ""),
+                _vworld_api_key=get_secret("VWORLD_API_KEY", ""),
             )
 
             # [Step 4] AI 종합 리포트 + ASDIE 3종 텍스트(블로그/네이버광고/당근광고) 생성

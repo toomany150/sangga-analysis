@@ -276,12 +276,30 @@ def generate_stage3_ai_report(
                     temperature=0.2,
                     response_mime_type="application/json",
                     response_schema=CommercialReportResult,
+                    thinking_config=types.ThinkingConfig(thinking_level="LOW"),
                 ),
             )
             break
         except Exception as exc:
+            err_s = str(exc)
+            if "400" in err_s or "INVALID_ARGUMENT" in err_s:
+                try:
+                    response = client.models.generate_content(
+                        model=model_name,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(
+                            system_instruction=system_instruction,
+                            temperature=0.2,
+                            response_mime_type="application/json",
+                            response_schema=CommercialReportResult,
+                        ),
+                    )
+                    break
+                except Exception as exc2:
+                    last_error = exc2
+                    continue
             last_error = exc
-            if "404" in str(exc) or "NOT_FOUND" in str(exc) or "503" in str(exc):
+            if "404" in err_s or "NOT_FOUND" in err_s or "503" in err_s:
                 continue
             raise
 

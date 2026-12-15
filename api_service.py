@@ -435,6 +435,57 @@ def classify_sdsc_store(item: dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _fetch_sdsc_page(
+    decoded_key: str,
+    x: float,
+    y: float,
+    radius: int,
+    page_no: int,
+    num_of_rows: int,
+) -> dict[str, Any]:
+    """공공데이터포털 storeListInRadius 단일 페이지를 조회합니다."""
+    resp = requests.get(
+        SDSC_STORE_RADIUS_URL,
+        params={
+            "serviceKey": decoded_key,
+            "radius": str(radius),
+            "cx": str(x),
+            "cy": str(y),
+            "numOfRows": str(num_of_rows),
+            "pageNo": str(page_no),
+            "type": "json",
+        },
+        timeout=DEFAULT_TIMEOUT,
+    )
+    if not resp.ok:
+        raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:160]}")
+
+    data = resp.json()
+    if "OpenAPI_ServiceResponse" in data:
+        hdr = data["OpenAPI_ServiceResponse"].get("cmmMsgHeader", {})
+        msg = hdr.get("returnAuthMsg") or hdr.get("errMsg") or "인증/서비스 오류"
+        raise RuntimeError(f"공공데이터 오류({hdr.get('returnReasonCode', '')}): {msg}")
+
+    header = data.get("header") or {}
+    result_code = str(header.get("resultCode") or "")
+    if result_code == "03":  # NODATA_ERROR -> 0건 정상 처리
+        return {"items": [], "totalCount": 0, "nodata": True}
+    if result_code and result_code != "00":
+        raise RuntimeError(
+            f"상권정보 API 오류({result_code}): {header.get('resultMsg', '알 수 없는 오류')}"
+        )
+
+    body = data.get("body") or {}
+    items = body.get("items") or []
+    if isinstance(items, dict):
+        items = [items]
+    return {
+        "items": items,
+        "totalCount": int(body.get("totalCount") or len(items)),
+        "nodata": False,
+    }
+
+
 def _fetch_sdsc_stores_for_radius(
     decoded_key: str,
     x: float,
@@ -443,58 +494,30 @@ def _fetch_sdsc_stores_for_radius(
     max_pages: int = 5,
     num_of_rows: int = 1000,
 ) -> tuple[dict[str, int], int]:
-    """공공데이터포털 storeListInRadius API로 단일 반경 내 업종별 점포 수를 집계합니다."""
+    """공공데이터포털 storeListInRadius API로 단일 반경 내 업종별 점포 수를 병렬 페이징 집계합니다."""
     counts: dict[str, int] = {cat: 0 for cat in TARGET_STORE_CATEGORIES}
-    total_stores = 0
+    first = _fetch_sdsc_page(decoded_key, x, y, radius, page_no=1, num_of_rows=num_of_rows)
+    if first["nodata"]:
+        return counts, 0
 
-    for page_no in range(1, max_pages + 1):
-        resp = requests.get(
-            SDSC_STORE_RADIUS_URL,
-            params={
-                "serviceKey": decoded_key,
-                "radius": str(radius),
-                "cx": str(x),
-                "cy": str(y),
-                "numOfRows": str(num_of_rows),
-                "pageNo": str(page_no),
-                "type": "json",
-            },
-            timeout=DEFAULT_TIMEOUT,
-        )
-        if not resp.ok:
-            raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:160]}")
+    total_stores = first["totalCount"]
+    all_items = list(first["items"])
 
-        data = resp.json()
-        # 공공데이터 게이트웨이 에러 응답 체크
-        if "OpenAPI_ServiceResponse" in data:
-            hdr = data["OpenAPI_ServiceResponse"].get("cmmMsgHeader", {})
-            msg = hdr.get("returnAuthMsg") or hdr.get("errMsg") or "인증/서비스 오류"
-            raise RuntimeError(f"공공데이터 오류({hdr.get('returnReasonCode', '')}): {msg}")
+    needed_pages = min(max_pages, (total_stores + num_of_rows - 1) // num_of_rows)
+    if needed_pages > 1 and len(first["items"]) >= num_of_rows:
+        with ThreadPoolExecutor(max_workers=min(4, needed_pages - 1)) as executor:
+            futs = [
+                executor.submit(_fetch_sdsc_page, decoded_key, x, y, radius, p, num_of_rows)
+                for p in range(2, needed_pages + 1)
+            ]
+            for fut in as_completed(futs):
+                page_res = fut.result()
+                all_items.extend(page_res["items"])
 
-        header = data.get("header") or {}
-        result_code = str(header.get("resultCode") or "")
-        if result_code == "03":  # NODATA_ERROR -> 0건 정상 처리
-            return counts, total_stores
-        if result_code and result_code != "00":
-            raise RuntimeError(
-                f"상권정보 API 오류({result_code}): {header.get('resultMsg', '알 수 없는 오류')}"
-            )
-
-        body = data.get("body") or {}
-        items = body.get("items") or []
-        if isinstance(items, dict):
-            items = [items]
-
-        if page_no == 1:
-            total_stores = int(body.get("totalCount") or len(items))
-
-        for item in items:
-            cat = classify_sdsc_store(item)
-            if cat is not None:
-                counts[cat] += 1
-
-        if len(items) < num_of_rows or (page_no * num_of_rows) >= total_stores:
-            break
+    for item in all_items:
+        cat = classify_sdsc_store(item)
+        if cat is not None:
+            counts[cat] += 1
 
     return counts, total_stores
 
@@ -626,16 +649,13 @@ def fetch_commercial_stores_by_radius(
 
     if decoded_key:
         try:
-            # 300m를 먼저 호출해 인증키/서비스 정상 여부를 빠르게 확인 (오류 시 즉시 Fallback)
-            c300, total_300 = _fetch_sdsc_stores_for_radius(decoded_key, x, y, 300)
-            radius_counts: dict[int, dict[str, int]] = {300: c300}
-            radius_totals: dict[int, int] = {300: total_300}
-
-            remaining_radii = [r for r in radii if r != 300]
-            with ThreadPoolExecutor(max_workers=2) as executor:
+            # 300m·500m·1,000m 반경을 처음부터 동시에 병렬 호출 (데이터 손실 없이 대기시간 1/3 단축)
+            radius_counts: dict[int, dict[str, int]] = {}
+            radius_totals: dict[int, int] = {}
+            with ThreadPoolExecutor(max_workers=len(radii)) as executor:
                 futs = {
                     executor.submit(_fetch_sdsc_stores_for_radius, decoded_key, x, y, r): r
-                    for r in remaining_radii
+                    for r in radii
                 }
                 for fut in as_completed(futs):
                     r = futs[fut]
@@ -1715,11 +1735,12 @@ def run_stage2_external_analysis(
         "population": {"success": False, "stats": None},
     }
 
-    # 2) 좌표 확보 시 2단계(집객시설·상권점포) + 4단계(행정동·500m 주거세대수·버스정류장) 병렬 실행
+    # 2) 좌표 확보 시 2·4단계 API + (PDF 미첨부 시) PNU 토지이용 API까지 전부 동시 병렬 실행
+    land_use_auto: Optional[dict[str, Any]] = None
     if geocode["success"] and geocode["x"] is not None and geocode["y"] is not None:
         x_val = float(geocode["x"])
         y_val = float(geocode["y"])
-        with ThreadPoolExecutor(max_workers=5) as executor:
+        with ThreadPoolExecutor(max_workers=6) as executor:
             fut_fac = executor.submit(
                 fetch_kakao_key_facilities, kakao_api_key, x_val, y_val, (300, 500)
             )
@@ -1749,6 +1770,17 @@ def run_stage2_external_analysis(
                 x_val,
                 y_val,
             )
+            fut_land = (
+                executor.submit(
+                    fetch_land_use_by_pnu,
+                    data_go_kr_key,
+                    pnu_19,
+                    None,
+                    vworld_api_key,
+                )
+                if not has_land_pdf
+                else None
+            )
 
             region_info = fut_region.result()
             fut_pop = executor.submit(
@@ -1760,6 +1792,24 @@ def run_stage2_external_analysis(
             residential_500m = fut_res.result()
             bus_stops = fut_bus.result()
             population = fut_pop.result()
+            if fut_land is not None:
+                land_use_auto = fut_land.result()
+
+            # 반경 200m 내 학교 감지 시 토지이용계획 행위제한에 상대보호구역 안내 보강
+            schools_200 = facilities.get("schools_within_200m") or []
+            if land_use_auto and land_use_auto.get("success") and schools_200:
+                lup = land_use_auto.get("land_use_plan") or {}
+                cur_r = lup.get("행위제한_핵심사항", "")
+                if "보호구역" not in cur_r and "학교" not in cur_r:
+                    note = (
+                        f"⚠️ 반경 200m 내 학교 확인({', '.join(schools_200[:3])}) "
+                        "— 교육환경보호법상 상대보호구역(학교정화구역) 해당 가능성 확인 필요"
+                    )
+                    lup["행위제한_핵심사항"] = (
+                        note
+                        if cur_r in ("", "조회된 기타 구역·제한 없음", "조회된 특이 행위제한 사항 없음")
+                        else f"{cur_r} / {note}"
+                    )
 
             precision_backdrop = {
                 "region": region_info,
@@ -1767,14 +1817,11 @@ def run_stage2_external_analysis(
                 "bus_stops": bus_stops,
                 "population": population,
             }
-
-    # 3) 토지이용계획확인서 PDF 미첨부 시 PNU 자동 조회
-    land_use_auto: Optional[dict[str, Any]] = None
-    if not has_land_pdf:
+    elif not has_land_pdf:
         land_use_auto = fetch_land_use_by_pnu(
             data_go_kr_key=data_go_kr_key,
             raw_pnu=pnu_19,
-            nearby_schools_200m=facilities.get("schools_within_200m", []),
+            nearby_schools_200m=[],
             vworld_api_key=vworld_api_key,
         )
 
