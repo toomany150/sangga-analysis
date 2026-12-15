@@ -1,0 +1,560 @@
+from __future__ import annotations
+
+import io
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Optional
+
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+# -----------------------------------------------------------------------------
+# A4 150 DPI 고해상도 캔버스 및 디자인 시스템 (참조 브리핑 카드 스타일)
+# -----------------------------------------------------------------------------
+CANVAS_W = 1240
+CANVAS_H = 1754
+MARGIN_X = 64
+
+COLOR_BG = "#FFFFFF"
+COLOR_NAVY = "#1B365D"
+COLOR_BLUE = "#2563EB"
+COLOR_TEXT = "#1E293B"
+COLOR_MUTED = "#64748B"
+COLOR_CARD_BG = "#F6F8FB"
+COLOR_ROW_ALT = "#F8FAFC"
+COLOR_BORDER = "#D5DDE8"
+COLOR_DIVIDER = "#E2E8F0"
+
+# 한글 폰트 탐색 경로 (Linux Streamlit Cloud: fonts-nanum / Windows: Malgun Gothic)
+FONT_REGULAR_CANDIDATES = [
+    "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
+    "/usr/share/fonts/truetype/nanum/NanumBarunGothic.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    r"C:\Windows\Fonts\malgun.ttf",
+    r"C:\Windows\Fonts\NanumGothic.ttf",
+]
+FONT_BOLD_CANDIDATES = [
+    "/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf",
+    "/usr/share/fonts/truetype/nanum/NanumBarunGothicBold.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+    r"C:\Windows\Fonts\malgunbd.ttf",
+    r"C:\Windows\Fonts\NanumGothicBold.ttf",
+    r"C:\Windows\Fonts\malgun.ttf",
+]
+
+
+def _sanitize_no_pyeong(text: str) -> str:
+    """고객제안서 내 비법정 단위('평')가 포함되지 않도록 ㎡ 표현으로 정리합니다."""
+    if not text:
+        return ""
+    cleaned = re.sub(r"\(\s*약?\s*\d+(?:\.\d+)?\s*평(?:대|형)?\s*\)", "", str(text))
+    cleaned = re.sub(r"평당", "㎡당", cleaned)
+    cleaned = re.sub(r"평수", "면적(㎡)", cleaned)
+    cleaned = re.sub(
+        r"(\d+(?:\.\d+)?)\s*평(?:대|형|수|짜리)?",
+        lambda m: f"약 {float(m.group(1)) * 3.305785:.1f}㎡",
+        cleaned,
+    )
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = FONT_BOLD_CANDIDATES if bold else FONT_REGULAR_CANDIDATES
+    for path in candidates:
+        if Path(path).exists():
+            try:
+                return ImageFont.truetype(path, size=size)
+            except Exception:
+                continue
+    return ImageFont.load_default()
+
+
+def _text_width(draw: ImageDraw.ImageDraw, text: str, font: Any) -> float:
+    bbox = draw.textbbox((0, 0), text, font=font)
+    return float(bbox[2] - bbox[0])
+
+
+def _wrap_text(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: Any,
+    max_width: int,
+    max_lines: int = 3,
+) -> list[str]:
+    """한글/영문 텍스트를 픽셀 폭에 맞춰 자연스럽게 줄바꿈합니다."""
+    clean = re.sub(r"\s+", " ", (text or "").strip())
+    if not clean:
+        return ["-"]
+
+    lines: list[str] = []
+    current = ""
+    for ch in clean:
+        candidate = current + ch
+        if _text_width(draw, candidate, font) <= max_width:
+            current = candidate
+        else:
+            if current:
+                # 어절 중간 줄바꿈을 줄이기 위해 마지막 공백 탐색
+                last_sp = current.rfind(" ")
+                if last_sp > len(current) * 0.55:
+                    lines.append(current[:last_sp].strip())
+                    current = (current[last_sp:].strip() + ch).lstrip()
+                else:
+                    lines.append(current.strip())
+                    current = ch.lstrip()
+            else:
+                lines.append(ch)
+                current = ""
+
+            if len(lines) >= max_lines:
+                break
+
+    if current and len(lines) < max_lines:
+        lines.append(current.strip())
+    elif current and len(lines) == max_lines:
+        last = lines[-1]
+        while last and _text_width(draw, last + "…", font) > max_width:
+            last = last[:-1]
+        lines[-1] = last.rstrip(" ,·/") + "…"
+
+    return lines or ["-"]
+
+
+def _draw_rounded_rect(
+    draw: ImageDraw.ImageDraw,
+    box: tuple[int, int, int, int],
+    radius: int,
+    fill: str,
+    outline: Optional[str] = None,
+    width: int = 1,
+) -> None:
+    draw.rounded_rectangle(box, radius=radius, fill=fill, outline=outline, width=width)
+
+
+def _crop_cover_image(photo_bytes: bytes, target_w: int, target_h: int) -> Optional[Image.Image]:
+    """업로드된 대표 사진을 지정 영역 비율에 맞게 중앙 크롭합니다."""
+    try:
+        img = Image.open(io.BytesIO(photo_bytes))
+        img = ImageOps.exif_transpose(img).convert("RGB")
+        return ImageOps.fit(img, (target_w, target_h), method=Image.Resampling.LANCZOS)
+    except Exception:
+        return None
+
+
+def generate_customer_proposal_files(
+    parsed_result: dict[str, Any],
+    stage2_result: Optional[dict[str, Any]],
+    report: dict[str, Any],
+    field_memo: str = "",
+    photo_bytes: Optional[bytes] = None,
+) -> tuple[bytes, bytes]:
+    """카톡 전송용 1장(A4) 고객제안서를 생성해 (jpg_bytes, pdf_bytes)를 반환합니다."""
+    html_info = parsed_result.get("html_info") or {}
+    ledger = parsed_result.get("building_ledger") or {}
+    land_pdf = parsed_result.get("land_use_plan")
+    land_auto = (stage2_result or {}).get("land_use_auto") or {}
+    effective_land = land_pdf if land_pdf else (land_auto.get("land_use_plan") or {})
+
+    facilities_rows = ((stage2_result or {}).get("facilities") or {}).get("rows") or []
+    stores_info = (stage2_result or {}).get("commercial_stores") or {}
+    store_rows = stores_info.get("rows") or []
+    backdrop = (stage2_result or {}).get("precision_backdrop") or {}
+    res_500 = backdrop.get("residential_500m") or {}
+    bus_info = backdrop.get("bus_stops") or {}
+    pop_info = backdrop.get("population") or {}
+    region_info = backdrop.get("region") or {}
+
+    # 핵심 텍스트 정규화 ('평' 단위 완전 배제)
+    title_addr = _sanitize_no_pyeong(
+        ledger.get("지번주소")
+        if ledger.get("지번주소") not in ("", "미기재", None)
+        else (ledger.get("도로명주소") or html_info.get("소재지") or "상가 매물")
+    )
+    road_addr = _sanitize_no_pyeong(ledger.get("도로명주소") or "-")
+    area_ex = _sanitize_no_pyeong(html_info.get("전용면적") or "미기재")
+    area_ct = _sanitize_no_pyeong(html_info.get("계약면적") or "미기재")
+    floor_str = _sanitize_no_pyeong(html_info.get("해당층_총층") or "미기재")
+    deposit_str = _sanitize_no_pyeong(html_info.get("보증금") or "문의")
+    rent_str = _sanitize_no_pyeong(html_info.get("월세") or "문의")
+    maint_str = _sanitize_no_pyeong(html_info.get("관리비") or "미기재")
+    key_money_str = _sanitize_no_pyeong(html_info.get("권리금") or "미기재")
+    parking_str = _sanitize_no_pyeong(html_info.get("주차대수") or "미기재")
+    actual_use = _sanitize_no_pyeong(
+        ledger.get("실제_건축물용도") or html_info.get("표기된_건축물용도") or "미기재"
+    )
+    approval_date = _sanitize_no_pyeong(
+        ledger.get("사용승인일") or html_info.get("사용승인일") or "미기재"
+    )
+    structure = _sanitize_no_pyeong(ledger.get("주구조") or "미기재")
+    zoning = _sanitize_no_pyeong(effective_land.get("용도지역") or "확인 필요")
+    district_unit = _sanitize_no_pyeong(effective_land.get("지구단위계획구역_여부") or "해당 없음")
+
+    # 캔버스 초기화
+    canvas = Image.new("RGB", (CANVAS_W, CANVAS_H), COLOR_BG)
+    draw = ImageDraw.Draw(canvas)
+
+    # 폰트 셋
+    f_eyebrow = _load_font(20, bold=True)
+    f_title = _load_font(38, bold=True)
+    f_badge_lbl = _load_font(17, bold=False)
+    f_badge_val = _load_font(26, bold=True)
+    f_kpi_lbl = _load_font(17, bold=False)
+    f_kpi_val = _load_font(26, bold=True)
+    f_kpi_sub = _load_font(16, bold=False)
+    f_sec = _load_font(22, bold=True)
+    f_th = _load_font(18, bold=True)
+    f_td = _load_font(17, bold=False)
+    f_td_b = _load_font(17, bold=True)
+    f_bullet_b = _load_font(18, bold=True)
+    f_bullet = _load_font(17, bold=False)
+    f_footer = _load_font(15, bold=False)
+
+    content_w = CANVAS_W - MARGIN_X * 2
+    y = 52
+
+    # -------------------------------------------------------------------------
+    # 1. 상단 헤더 (Eyebrow + 메인 주소 타이틀 + 우측 네이비 임대조건 배지)
+    # -------------------------------------------------------------------------
+    badge_w, badge_h = 315, 86
+    badge_x = CANVAS_W - MARGIN_X - badge_w
+    _draw_rounded_rect(
+        draw,
+        (badge_x, y, badge_x + badge_w, y + badge_h),
+        radius=10,
+        fill=COLOR_NAVY,
+    )
+    badge_lbl = "임대 조건 (보증금 / 월세)"
+    bl_w = _text_width(draw, badge_lbl, f_badge_lbl)
+    draw.text((badge_x + (badge_w - bl_w) / 2, y + 14), badge_lbl, fill="#CBD5E1", font=f_badge_lbl)
+
+    rent_badge_text = f"{deposit_str} / {rent_str}"
+    val_font = f_badge_val
+    if _text_width(draw, rent_badge_text, val_font) > badge_w - 24:
+        val_font = _load_font(21, bold=True)
+    bv_w = _text_width(draw, rent_badge_text, val_font)
+    draw.text((badge_x + (badge_w - bv_w) / 2, y + 43), rent_badge_text, fill="#FFFFFF", font=val_font)
+
+    draw.text((MARGIN_X, y + 2), "상가 입지·상권 통합 브리핑", fill=COLOR_BLUE, font=f_eyebrow)
+    title_max_w = badge_x - MARGIN_X - 24
+    title_font = f_title
+    if _text_width(draw, title_addr, title_font) > title_max_w:
+        title_font = _load_font(31, bold=True)
+    if _text_width(draw, title_addr, title_font) > title_max_w:
+        title_font = _load_font(26, bold=True)
+    draw.text((MARGIN_X, y + 34), title_addr, fill=COLOR_NAVY, font=title_font)
+
+    y += badge_h + 18
+    draw.line((MARGIN_X, y, CANVAS_W - MARGIN_X, y), fill=COLOR_NAVY, width=3)
+    y += 20
+
+    # -------------------------------------------------------------------------
+    # 2. 4개 핵심 KPI 요약 카드 (참조 이미지와 동일한 4열 구성)
+    # -------------------------------------------------------------------------
+    card_gap = 16
+    card_w = (content_w - card_gap * 3) // 4
+    card_h = 122
+
+    # 교통·인구 요약값 추출
+    fac_map = {str(r.get("집객시설", "")): r for r in facilities_rows}
+    sw8 = fac_map.get("지하철역 (SW8)")
+    nearest_station = "인근 역 확인"
+    if sw8 and (sw8.get("반경 500m", 0) or 0) > 0:
+        nearest_station = str(sw8.get("주요 명칭 (가까운 순)", "")).split(",")[0].strip()
+    elif bus_info.get("success"):
+        nearest_station = f"버스정류장 {bus_info.get('count_300m', 0)}개소"
+
+    tot_units = int(res_500.get("total_residential_units", 0))
+    complex_cnt = int(res_500.get("complex_count", 0))
+    if tot_units > 0:
+        res_main = f"{tot_units:,}세대·호"
+        res_sub = f"500m 내 {complex_cnt}개 단지 확인"
+    elif complex_cnt > 0:
+        res_main = f"{complex_cnt}개 단지"
+        res_sub = "반경 500m 주거단지"
+    else:
+        res_main = "상업 중심지"
+        res_sub = "반경 500m 주거 확인"
+
+    if pop_info.get("success") and pop_info.get("stats"):
+        ps = pop_info["stats"]
+        pop_main = f"{int(ps.get('총_인구수', 0)):,}명"
+        dong_nm = region_info.get("dong") or "행정동"
+        bus_txt = f" · 버스 {bus_info.get('count_300m', 0)}개" if bus_info.get("success") else ""
+        pop_sub = f"{dong_nm} {int(ps.get('총_세대수', 0)):,}세대{bus_txt}"
+    else:
+        pop_main = _wrap_text(draw, nearest_station, f_kpi_val, card_w - 28, max_lines=1)[0]
+        pop_sub = (
+            f"버스 300m {bus_info.get('count_300m', 0)}개 / 500m {bus_info.get('count_500m', 0)}개"
+            if bus_info.get("success")
+            else "핵심 교통·집객 입지"
+        )
+
+    kpi_cards = [
+        ("전용면적 / 층수", area_ex, f"{floor_str} · 계약 {area_ct}"),
+        ("관리비 / 권리금", maint_str, f"권리금: {key_money_str}"),
+        ("반경 500m 배후 주거", res_main, res_sub),
+        ("행정동 인구 / 교통", pop_main, pop_sub),
+    ]
+
+    for idx, (k_lbl, k_val, k_sub) in enumerate(kpi_cards):
+        cx = MARGIN_X + idx * (card_w + card_gap)
+        _draw_rounded_rect(
+            draw,
+            (cx, y, cx + card_w, y + card_h),
+            radius=8,
+            fill=COLOR_CARD_BG,
+            outline=COLOR_BORDER,
+            width=1,
+        )
+        draw.text((cx + 16, y + 14), k_lbl, fill=COLOR_MUTED, font=f_kpi_lbl)
+        vf = f_kpi_val
+        if _text_width(draw, k_val, vf) > card_w - 30:
+            vf = _load_font(21, bold=True)
+        val_line = _wrap_text(draw, k_val, vf, card_w - 30, max_lines=1)[0]
+        draw.text((cx + 16, y + 44), val_line, fill=COLOR_NAVY, font=vf)
+        sub_line = _wrap_text(draw, k_sub, f_kpi_sub, card_w - 30, max_lines=1)[0]
+        draw.text((cx + 16, y + 86), sub_line, fill=COLOR_MUTED, font=f_kpi_sub)
+
+    y += card_h + 24
+
+    # -------------------------------------------------------------------------
+    # 3. 중단 좌/우 분할: (선택) 대표 사진 + 물건 기본 개요 표
+    # -------------------------------------------------------------------------
+    photo_img = _crop_cover_image(photo_bytes, 300, 236) if photo_bytes else None
+    table_x = MARGIN_X + 324 if photo_img is not None else MARGIN_X
+    table_w = content_w - 324 if photo_img is not None else content_w
+
+    if photo_img is not None:
+        # 사진 카드 테두리 + 캡션
+        _draw_rounded_rect(
+            draw,
+            (MARGIN_X, y, MARGIN_X + 306, y + 278),
+            radius=8,
+            fill=COLOR_CARD_BG,
+            outline=COLOR_BORDER,
+            width=1,
+        )
+        canvas.paste(photo_img, (MARGIN_X + 3, y + 3))
+        cap = "매물 대표 외관/내부"
+        cw = _text_width(draw, cap, f_kpi_sub)
+        draw.text((MARGIN_X + (306 - cw) / 2, y + 247), cap, fill=COLOR_MUTED, font=f_kpi_sub)
+
+    draw.text((table_x, y), "물건 기본 개요", fill=COLOR_NAVY, font=f_sec)
+    ty = y + 32
+    draw.line((table_x, ty, table_x + table_w, ty), fill=COLOR_NAVY, width=2)
+
+    overview_rows = [
+        ("도로명 주소", road_addr),
+        ("실제 건축물 용도", actual_use),
+        ("용도지역 / 지구단위", f"{zoning} / {district_unit}"),
+        ("전용 / 계약면적", f"전용 {area_ex} / 계약 {area_ct}"),
+        ("해당층 / 주차대수", f"{floor_str} / 주차 {parking_str}"),
+        ("사용승인일 / 주구조", f"{approval_date} / {structure}"),
+    ]
+    lbl_col_w = 195
+    row_h = 41
+    for r_idx, (r_lbl, r_val) in enumerate(overview_rows):
+        ry1 = ty + r_idx * row_h
+        ry2 = ry1 + row_h
+        draw.rectangle((table_x, ry1, table_x + lbl_col_w, ry2), fill=COLOR_CARD_BG)
+        draw.rectangle((table_x + lbl_col_w, ry1, table_x + table_w, ry2), fill=COLOR_BG)
+        draw.line((table_x, ry2, table_x + table_w, ry2), fill=COLOR_DIVIDER, width=1)
+        draw.text((table_x + 12, ry1 + 11), r_lbl, fill=COLOR_TEXT, font=f_td_b)
+        val_fit = _wrap_text(draw, r_val, f_td, table_w - lbl_col_w - 20, max_lines=1)[0]
+        draw.text((table_x + lbl_col_w + 12, ry1 + 11), val_fit, fill=COLOR_TEXT, font=f_td)
+
+    y = max(y + 286 if photo_img is not None else ty, ty + len(overview_rows) * row_h) + 22
+
+    # -------------------------------------------------------------------------
+    # 4. 상권·입지 핵심 데이터 표 (반경 300m·500m·1,000m 업종 분포 + 집객시설)
+    # -------------------------------------------------------------------------
+    src_note = stores_info.get("source_label") or "상권 데이터"
+    draw.text((MARGIN_X, y), f"상권·입지 핵심 현황 ({src_note})", fill=COLOR_NAVY, font=f_sec)
+    y += 32
+
+    # 상위 6개 핵심 업종을 좌/우 2단(3행 × 2블록) 컴팩트 표로 깔끔하게 배치해 세로 공간 최적화
+    sorted_stores = sorted(
+        store_rows,
+        key=lambda r: int(r.get("반경 300m", 0)),
+        reverse=True,
+    )[:6]
+    while len(sorted_stores) < 6:
+        sorted_stores.append({"업종": "-", "반경 300m": 0, "반경 500m": 0, "반경 1,000m": 0})
+
+    half_gap = 16
+    half_w = (content_w - half_gap) // 2
+    hdr_h = 38
+    s_row_h = 38
+
+    for block_idx in (0, 1):
+        bx = MARGIN_X + block_idx * (half_w + half_gap)
+        draw.rectangle((bx, y, bx + half_w, y + hdr_h), fill=COLOR_NAVY)
+        cols = [("업종", 10), ("300m", 245), ("500m", 340), ("1,000m", 435)]
+        for c_lbl, offset in cols:
+            draw.text((bx + offset, y + 9), c_lbl, fill="#FFFFFF", font=f_th)
+
+        slice_rows = sorted_stores[block_idx * 3 : (block_idx + 1) * 3]
+        for idx, srow in enumerate(slice_rows):
+            ry1 = y + hdr_h + idx * s_row_h
+            ry2 = ry1 + s_row_h
+            bg = COLOR_BG if idx % 2 == 0 else COLOR_ROW_ALT
+            draw.rectangle((bx, ry1, bx + half_w, ry2), fill=bg)
+            draw.line((bx, ry2, bx + half_w, ry2), fill=COLOR_DIVIDER, width=1)
+            cat_short = _wrap_text(draw, str(srow.get("업종", "-")), f_td_b, 225, max_lines=1)[0]
+            draw.text((bx + 10, ry1 + 9), cat_short, fill=COLOR_TEXT, font=f_td_b)
+            draw.text((bx + 245, ry1 + 9), f"{int(srow.get('반경 300m', 0)):,}개", fill=COLOR_TEXT, font=f_td)
+            draw.text((bx + 340, ry1 + 9), f"{int(srow.get('반경 500m', 0)):,}개", fill=COLOR_TEXT, font=f_td)
+            draw.text((bx + 435, ry1 + 9), f"{int(srow.get('반경 1,000m', 0)):,}개", fill=COLOR_TEXT, font=f_td)
+
+    y += hdr_h + s_row_h * 3 + 10
+
+    # 핵심 집객·교통 시설 1줄 요약 바
+    fac_summary_parts = []
+    if sw8 and (sw8.get("반경 500m", 0) or 0) > 0:
+        fac_summary_parts.append(f"지하철 {nearest_station}")
+    if bus_info.get("success"):
+        fac_summary_parts.append(f"버스정류장 300m {bus_info.get('count_300m', 0)}개 / 500m {bus_info.get('count_500m', 0)}개")
+    for code_key, short_lbl in [
+        ("병원 (HP8)", "병원"),
+        ("학원 (AC5)", "학원"),
+        ("대형마트 (MT1)", "대형마트"),
+        ("편의점 (CS2)", "편의점"),
+    ]:
+        f_item = fac_map.get(code_key)
+        if f_item:
+            fac_summary_parts.append(f"{short_lbl}(300m) {f_item.get('반경 300m', 0)}개")
+    fac_bar_text = "집객·교통 요약: " + (" · ".join(fac_summary_parts) if fac_summary_parts else "데이터 확인 중")
+    _draw_rounded_rect(draw, (MARGIN_X, y, CANVAS_W - MARGIN_X, y + 36), radius=6, fill=COLOR_CARD_BG, outline=COLOR_DIVIDER)
+    fac_bar_fit = _wrap_text(draw, fac_bar_text, f_kpi_sub, content_w - 24, max_lines=1)[0]
+    draw.text((MARGIN_X + 12, y + 9), fac_bar_fit, fill=COLOR_NAVY, font=f_kpi_sub)
+    y += 52
+
+    # -------------------------------------------------------------------------
+    # 5. 데이터 기반 추천 업종 TOP 3 표
+    # -------------------------------------------------------------------------
+    draw.text((MARGIN_X, y), "데이터 기반 추천 업종 TOP 3", fill=COLOR_NAVY, font=f_sec)
+    y += 32
+
+    draw.rectangle((MARGIN_X, y, CANVAS_W - MARGIN_X, y + hdr_h), fill=COLOR_NAVY)
+    draw.text((MARGIN_X + 16, y + 9), "순위", fill="#FFFFFF", font=f_th)
+    draw.text((MARGIN_X + 95, y + 9), "추천 업종", fill="#FFFFFF", font=f_th)
+    draw.text((MARGIN_X + 370, y + 9), "핵심 추천 사유 및 입지·인허가 적합성", fill="#FFFFFF", font=f_th)
+    y += hdr_h
+
+    top3_list = (report.get("추천_업종_TOP3") or [])[:3]
+    for idx, biz in enumerate(top3_list):
+        rank_txt = f"TOP {biz.get('순위', idx + 1)}"
+        biz_name = _sanitize_no_pyeong(biz.get("업종명", ""))
+        reason_combined = _sanitize_no_pyeong(
+            f"{biz.get('추천_사유', '')} ({biz.get('인허가_적합성', '')})"
+        )
+        name_lines = _wrap_text(draw, biz_name, f_td_b, 255, max_lines=2)
+        reason_lines = _wrap_text(draw, reason_combined, f_td, content_w - 388, max_lines=2)
+        line_cnt = max(len(name_lines), len(reason_lines), 1)
+        rh = 24 + line_cnt * 24
+
+        bg = COLOR_BG if idx % 2 == 0 else COLOR_ROW_ALT
+        draw.rectangle((MARGIN_X, y, CANVAS_W - MARGIN_X, y + rh), fill=bg)
+        draw.line((MARGIN_X, y + rh, CANVAS_W - MARGIN_X, y + rh), fill=COLOR_DIVIDER, width=1)
+
+        draw.text((MARGIN_X + 16, y + 12), rank_txt, fill=COLOR_BLUE, font=f_td_b)
+        for li, nl in enumerate(name_lines):
+            draw.text((MARGIN_X + 95, y + 12 + li * 24), nl, fill=COLOR_NAVY, font=f_td_b)
+        for li, rl in enumerate(reason_lines):
+            draw.text((MARGIN_X + 370, y + 12 + li * 24), rl, fill=COLOR_TEXT, font=f_td)
+        y += rh
+
+    y += 22
+
+    # -------------------------------------------------------------------------
+    # 6. 하단 핵심 입지·상권 분석 포인트 박스 (참조 이미지 좌측 네이비 바 스타일, 내용 밀착 높이)
+    # -------------------------------------------------------------------------
+    footer_y = CANVAS_H - 68
+    max_box_bottom = footer_y - 24
+
+    diag_lines = report.get("입지_상권_진단_3줄") or []
+    bullet_items = [
+        ("입지·상권 핵심:", _sanitize_no_pyeong(diag_lines[0] if diag_lines else report.get("핵심_상권_유형", ""))),
+        ("수요-공급 갭:", _sanitize_no_pyeong(report.get("수요_공급_갭_분석", ""))),
+        ("동선 시너지:", _sanitize_no_pyeong(report.get("업종_동선_시너지_분석", ""))),
+        (
+            "현장·신소장 총평:",
+            _sanitize_no_pyeong(
+                f"{field_memo.strip()} / {report.get('신소장_총평', '')}"
+                if field_memo.strip()
+                else report.get("신소장_총평", "")
+            ),
+        ),
+    ]
+    risk_list = report.get("리스크_체크사항") or []
+    if risk_list:
+        bullet_items.append(("계약 전 체크:", _sanitize_no_pyeong(" / ".join(risk_list[:2]))))
+
+    # 내용 줄 수에 맞춰 박스 높이를 먼저 계산해 여백 균형 유지
+    max_text_w = content_w - 56
+    wrapped_bullets: list[tuple[str, list[str]]] = []
+    calc_h = 56
+    for b_title, b_body in bullet_items:
+        full_line = f"• {b_title} {b_body}"
+        wrapped = _wrap_text(draw, full_line, f_bullet, max_text_w, max_lines=2)
+        if y + calc_h + len(wrapped) * 26 + 24 > max_box_bottom:
+            break
+        wrapped_bullets.append((b_title, wrapped))
+        calc_h += len(wrapped) * 26 + 10
+
+    box_h = min(max_box_bottom - y, max(190, calc_h + 16))
+
+    _draw_rounded_rect(
+        draw,
+        (MARGIN_X, y, CANVAS_W - MARGIN_X, y + box_h),
+        radius=10,
+        fill=COLOR_CARD_BG,
+        outline=COLOR_BORDER,
+        width=1,
+    )
+    draw.rounded_rectangle(
+        (MARGIN_X, y, MARGIN_X + 8, y + box_h),
+        radius=4,
+        fill=COLOR_NAVY,
+    )
+
+    draw.text((MARGIN_X + 26, y + 18), "핵심 입지 및 상권 분석 포인트", fill=COLOR_NAVY, font=f_sec)
+
+    by = y + 56
+    for b_title, wrapped in wrapped_bullets:
+        for wi, wl in enumerate(wrapped):
+            if wi == 0:
+                prefix = f"• {b_title} "
+                pw = _text_width(draw, prefix, f_bullet_b)
+                draw.text((MARGIN_X + 26, by), prefix, fill=COLOR_NAVY, font=f_bullet_b)
+                rest = wl[len(prefix) :] if wl.startswith(prefix) else wl
+                draw.text((MARGIN_X + 26 + pw, by), rest, fill=COLOR_TEXT, font=f_bullet)
+            else:
+                draw.text((MARGIN_X + 42, by), wl, fill=COLOR_TEXT, font=f_bullet)
+            by += 26
+        by += 10
+
+    # -------------------------------------------------------------------------
+    # 7. 푸터 (유의사항 + 작성일)
+    # -------------------------------------------------------------------------
+    draw.line((MARGIN_X, footer_y - 12, CANVAS_W - MARGIN_X, footer_y - 12), fill=COLOR_DIVIDER, width=1)
+    draw.text(
+        (MARGIN_X, footer_y),
+        "※ 건축물대장 세부 용도·인허가·권리관계는 계약 전 등기부·대장 최종 확인 필요",
+        fill=COLOR_MUTED,
+        font=f_footer,
+    )
+    date_str = f"작성일: {datetime.now().strftime('%Y. %m. %d.')}"
+    dw = _text_width(draw, date_str, f_footer)
+    draw.text((CANVAS_W - MARGIN_X - dw, footer_y), date_str, fill=COLOR_MUTED, font=f_footer)
+
+    # JPG 및 1페이지 A4 PDF 바이트 생성
+    jpg_buf = io.BytesIO()
+    canvas.save(jpg_buf, format="JPEG", quality=94, subsampling=0)
+    jpg_bytes = jpg_buf.getvalue()
+
+    pdf_buf = io.BytesIO()
+    canvas.save(pdf_buf, format="PDF", resolution=150.0)
+    pdf_bytes = pdf_buf.getvalue()
+
+    return jpg_bytes, pdf_bytes

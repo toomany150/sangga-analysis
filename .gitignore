@@ -4,6 +4,9 @@
 .env.*
 .streamlit/secrets.toml
 
+# Local saved analysis fallback store
+saved_analyses.json
+
 # Python cache
 __pycache__/
 *.pyc
