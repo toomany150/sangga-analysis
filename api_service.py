@@ -1394,7 +1394,15 @@ def fetch_bus_stops_nearby(
             stops.sort(key=lambda s: s["거리(m)"])
             cnt_300 = sum(1 for s in stops if s["거리(m)"] <= 300)
             cnt_500 = len(stops)
-            top_names = [f"{s['정류장명']} ({s['거리(m)']}m)" for s in stops[:6]]
+            top_names: list[str] = []
+            seen_names: set[str] = set()
+            for s in stops:
+                nm = s["정류장명"]
+                if nm not in seen_names:
+                    seen_names.add(nm)
+                    top_names.append(f"{nm} ({s['거리(m)']}m)")
+                if len(top_names) >= 6:
+                    break
 
             return {
                 "success": True,
@@ -1498,9 +1506,10 @@ def fetch_admin_dong_population(
             "notice": "행정동 코드 또는 DATA_GO_KR_API_KEY가 없어 행정동 인구통계를 조회하지 못했습니다.",
         }
 
-    ym_list = _recent_yyyymm_candidates(4)
+    ym_list = _recent_yyyymm_candidates(2)
     srch_fr = ym_list[-1]
     srch_to = ym_list[0]
+    target_dong_name = str(region_info.get("dong") or "").strip()
 
     endpoints = []
     if h_code:
@@ -1517,7 +1526,7 @@ def fetch_admin_dong_population(
                     "lv": "3",
                     "regSeCd": "1",
                     "type": "JSON",
-                    "numOfRows": "30",
+                    "numOfRows": "100",
                     "pageNo": "1",
                 },
             )
@@ -1536,7 +1545,7 @@ def fetch_admin_dong_population(
                     "lv": "3",
                     "regSeCd": "1",
                     "type": "JSON",
-                    "numOfRows": "30",
+                    "numOfRows": "100",
                     "pageNo": "1",
                 },
             )
@@ -1545,7 +1554,7 @@ def fetch_admin_dong_population(
     errors: list[str] = []
     for src_key, src_label, url, params in endpoints:
         try:
-            resp = requests.get(url, params=params, timeout=DEFAULT_TIMEOUT)
+            resp = requests.get(url, params=params, timeout=20)
             if not resp.ok:
                 errors.append(f"HTTP {resp.status_code}: {resp.text[:140]}")
                 continue
@@ -1555,7 +1564,7 @@ def fetch_admin_dong_population(
                 errors.append(hdr.get("returnAuthMsg") or hdr.get("errMsg") or "인증 오류")
                 continue
 
-            # 다양한 MOIS 응답 루트 대응 (Response / response / StandAlone)
+            # 다양한 MOIS 응답 루트 대응 (Response / response)
             root = data.get("Response") or data.get("response") or data
             items_container = root.get("items") or (root.get("body") or {}).get("items") or {}
             items = (
@@ -1568,18 +1577,45 @@ def fetch_admin_dong_population(
             if not items:
                 continue
 
+            # lv=3 응답에 동일 시군구의 모든 행정동이 함께 포함되므로 대상 행정동 코드로 정확히 필터링
+            target_code = h_code if src_key == "mois_admm" else b_code
+            code_field = "admmCd" if src_key == "mois_admm" else "stdgCd"
+
+            matched = [
+                it for it in items if str(it.get(code_field) or "").strip() == target_code
+            ]
+            if not matched and target_dong_name:
+                matched = [
+                    it
+                    for it in items
+                    if str(it.get("dongNm") or it.get("admmNm") or "").strip() == target_dong_name
+                ]
+            if not matched:
+                continue
+
+            # 통/반이 비어 있는 동 합계 행 우선 선택
+            dong_totals = [
+                it
+                for it in matched
+                if not str(it.get("tong") or "").strip() and not str(it.get("ban") or "").strip()
+            ]
+            candidates = dong_totals if dong_totals else matched
+
             # 가장 최신 통계년월(statsYm) 항목 선택
-            items_sorted = sorted(
-                items,
+            candidates_sorted = sorted(
+                candidates,
                 key=lambda x: str(x.get("statsYm") or x.get("stdrYm") or ""),
                 reverse=True,
             )
-            latest_ym = str(items_sorted[0].get("statsYm") or items_sorted[0].get("stdrYm") or "")
+            latest_ym = str(
+                candidates_sorted[0].get("statsYm") or candidates_sorted[0].get("stdrYm") or ""
+            )
             latest_rows = [
-                it for it in items_sorted if str(it.get("statsYm") or it.get("stdrYm") or "") == latest_ym
+                it
+                for it in candidates_sorted
+                if str(it.get("statsYm") or it.get("stdrYm") or "") == latest_ym
             ]
 
-            # lv=3이면 단일 동 합계 행, 통반 행이면 합산
             if len(latest_rows) == 1:
                 row = latest_rows[0]
                 tot_pop = _parse_int_safe(row.get("totNmprCnt") or row.get("totPpltnCnt"))
