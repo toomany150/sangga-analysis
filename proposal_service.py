@@ -325,6 +325,8 @@ def generate_customer_proposal_files(
     res_500 = backdrop.get("residential_500m") or {}
     bus_info = backdrop.get("bus_stops") or {}
     pop_info = backdrop.get("population") or {}
+    age_pop_info = backdrop.get("age_population") or {}
+    anchor_info = backdrop.get("anchor_brands") or {}
     region_info = backdrop.get("region") or {}
 
     # 핵심 텍스트 정규화 ('평' 단위 완전 배제)
@@ -442,8 +444,12 @@ def generate_customer_proposal_files(
         ps = pop_info["stats"]
         pop_main = f"{int(ps.get('총_인구수', 0)):,}명"
         dong_nm = region_info.get("dong") or "행정동"
-        bus_txt = f" · 버스 {bus_info.get('count_300m', 0)}개" if bus_info.get("success") else ""
-        pop_sub = f"{dong_nm} {int(ps.get('총_세대수', 0)):,}세대{bus_txt}"
+        if age_pop_info.get("success") and age_pop_info.get("stats"):
+            aps = age_pop_info["stats"]
+            pop_sub = f"{dong_nm} · 20~30대 {aps.get('20_30대_비중', 0)}% · 40~50대 {aps.get('40_50대_비중', 0)}%"
+        else:
+            bus_txt = f" · 버스 {bus_info.get('count_300m', 0)}개" if bus_info.get("success") else ""
+            pop_sub = f"{dong_nm} {int(ps.get('총_세대수', 0)):,}세대{bus_txt}"
     else:
         pop_main = _wrap_text(draw, nearest_station, f_kpi_val, card_w - 28, max_lines=1)[0]
         pop_sub = (
@@ -586,7 +592,9 @@ def generate_customer_proposal_files(
         f_item = fac_map.get(code_key)
         if f_item:
             fac_summary_parts.append(f"{short_lbl}(300m) {f_item.get('반경 300m', 0)}개")
-    fac_bar_text = "집객·교통 요약: " + (" · ".join(fac_summary_parts) if fac_summary_parts else "데이터 확인 중")
+    if anchor_info.get("success") and anchor_info.get("brands_300m"):
+        fac_summary_parts.append("앵커 " + "/".join(b.split("(")[0] for b in anchor_info["brands_300m"][:3]))
+    fac_bar_text = "집객·교통·앵커: " + (" · ".join(fac_summary_parts) if fac_summary_parts else "데이터 확인 중")
     _draw_rounded_rect(draw, (MARGIN_X, y, CANVAS_W - MARGIN_X, y + 36), radius=6, fill=COLOR_CARD_BG, outline=COLOR_DIVIDER)
     fac_bar_fit = _wrap_text(draw, fac_bar_text, f_kpi_sub, content_w - 24, max_lines=1)[0]
     draw.text((MARGIN_X + 12, y + 9), fac_bar_fit, fill=COLOR_NAVY, font=f_kpi_sub)

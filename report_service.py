@@ -181,8 +181,9 @@ def generate_stage3_ai_report(
     cross_check_warnings: list[dict[str, str]],
     stage2_result: Optional[dict[str, Any]],
     field_memo: str = "",
+    site_checklist: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
-    """1단계 서류 + 2·4단계 API(상권·집객·500m 배후세대·버스·행정동 인구) + 현장 메모를 종합 분석합니다."""
+    """1단계 서류 + 2·4단계 API(상권·집객·앵커브랜드·500m 배후세대·버스·행정동/연령별 인구) + 현장 체크리스트를 종합 분석합니다."""
     client = genai.Client(api_key=api_key)
 
     html_info = parsed_result.get("html_info", {})
@@ -200,6 +201,8 @@ def generate_stage3_ai_report(
     res_500 = backdrop.get("residential_500m") or {}
     bus_info = backdrop.get("bus_stops") or {}
     pop_info = backdrop.get("population") or {}
+    age_pop_info = backdrop.get("age_population") or {}
+    anchor_info = backdrop.get("anchor_brands") or {}
 
     context_payload = {
         "매물_임대조건_및_제원": html_info,
@@ -218,6 +221,11 @@ def generate_stage3_ai_report(
         },
         "반경_300m_500m_핵심_집객시설": facilities_rows,
         "반경_200m_이내_학교_감지": schools_200m,
+        "반경_300m_500m_검증_앵커브랜드": {
+            "요약": anchor_info.get("summary", ""),
+            "300m_브랜드": anchor_info.get("brands_300m") or [],
+            "500m_브랜드": anchor_info.get("brands_500m") or [],
+        },
         "반경_500m_아파트_주거_배후세대수": {
             "탐색된_단지수": res_500.get("complex_count", 0),
             "건축물대장_실측_단지수": res_500.get("verified_complex_count", 0),
@@ -236,10 +244,14 @@ def generate_stage3_ai_report(
             "행정동명": pop_info.get("h_name", ""),
             "상태": "미연동(배후 주거 세대수 및 집객시설 데이터 기준으로 진단)",
         },
+        "행정동_연령대별_인구비중": age_pop_info.get("stats") or {
+            "요약": age_pop_info.get("summary", "미조회"),
+        },
         "반경_300m_500m_1000m_업종별_점포수": {
             "데이터출처": stores_info.get("source_label", ""),
             "비교표": store_rows,
         },
+        "현장_미세입지_설비_시세_체크리스트": site_checklist or {},
         "현장메모_및_점주인터뷰": field_memo.strip() if field_memo.strip() else "입력 없음",
     }
 
@@ -250,9 +262,9 @@ def generate_stage3_ai_report(
         "오직 제공된 서류 팩트와 상권·입지 수치 데이터에 근거한 논리적이고 신뢰감 있는 '비즈니스 파트너' 어조로 작성하세요.\n"
         "2. 면적 단위 엄수: 비법정 단위인 '평'(예: 15평, 20평대, 평당, 평수)을 단 한 번도 사용하지 마세요. 모든 면적은 반드시 제곱미터(㎡)로만 표기하세요.\n"
         "3. 법적·물리적 필터링: 건축물대장의 실제 건축물용도, 토지이용계획(용도지역·지구단위·상대보호구역), 해당 층수 및 전용면적(㎡), "
-        "보증금·월세·관리비·권리금 부담 수준을 종합 검증하여 실제로 인허가와 수익성이 성립하는 추천 업종 TOP 3와 각 핵심 타깃층을 도출하세요.\n"
-        "4. 입지·상권 데이터 생략 금지: 반경 300m/500m/1,000m 실제 업종 점포 수, 6종 집객시설, 반경 500m 실측 주거 배후 세대수, "
-        "반경 300m/500m 버스정류장 수, 행정동 주민등록 인구·세대 통계를 구체적 수치로 인용해 분석하세요.\n"
+        "보증금·월세·관리비·권리금 부담 수준, 선택된 현장 미세입지·설비·시세 체크리스트를 종합 검증해 인허가와 수익성이 성립하는 추천 업종 TOP 3를 도출하세요.\n"
+        "4. 입지·상권 데이터 생략 금지: 반경 300m/500m/1,000m 업종 점포 수, 6종 집객시설, 검증된 앵커 브랜드(스타벅스·올리브영·다이소 등), "
+        "반경 500m 실측 주거 배후 세대수, 버스정류장 수, 행정동 총인구 및 주력 연령층(20~30대/40~50대/60대+ 비중)을 구체적 수치로 인용해 분석하세요.\n"
         "5. 서류 불일치 경고가 있거나 반경 200m 이내 학교가 감지된 경우, 리스크_체크사항과 인허가_적합성에 명확히 반영하세요.\n"
         "6. 사무소 주소·등록번호·전화번호 블록 및 내부 관리번호(#부상임...), 구분선(===)은 고객용 원고와 제안서에 절대 노출하지 마세요.\n"
         "7. 제안서용_핵심요약_5줄은 반드시 긴 서술형('~입니다/~습니다') 대신 한눈에 읽히는 짧은 개조식('라벨: 핵심 수치 → 결론', 각 줄 65자 이내)으로 작성하세요."
@@ -341,6 +353,8 @@ def _extract_common_context(
     res_500 = backdrop.get("residential_500m") or {}
     bus_info = backdrop.get("bus_stops") or {}
     pop_info = backdrop.get("population") or {}
+    age_pop_info = backdrop.get("age_population") or {}
+    anchor_info = backdrop.get("anchor_brands") or {}
     region_info = backdrop.get("region") or {}
 
     dong_only = (
@@ -364,6 +378,8 @@ def _extract_common_context(
         "res_500": res_500,
         "bus_info": bus_info,
         "pop_info": pop_info,
+        "age_pop_info": age_pop_info,
+        "anchor_info": anchor_info,
         "region_info": region_info,
         "dong_only": dong_only,
         "full_addr": full_addr,
@@ -470,6 +486,12 @@ def build_naver_blog_text(
             f"총 {int(ps.get('총_인구수', 0)):,}명 / {int(ps.get('총_세대수', 0)):,}세대 "
             f"(세대당 {ps.get('세대당_인구', 0)}명, {ps.get('남녀_비율', '')})"
         )
+    age_pop = ctx.get("age_pop_info") or {}
+    if age_pop.get("success") and age_pop.get("summary"):
+        lines.append(f"- 행정동 연령대별 인구 비중: {age_pop['summary']}")
+    anchor = ctx.get("anchor_info") or {}
+    if anchor.get("success") and anchor.get("summary"):
+        lines.append(f"- 검증된 앵커 브랜드: {anchor['summary']}")
     lines.append("")
 
     lines.append(f"### ③ 반경별 업종 점포 분포 ({ctx['stores_info'].get('source_label', '상권 데이터')})")
@@ -595,9 +617,14 @@ def build_naver_ad_text(
         )
     if pop_info.get("success") and pop_info.get("stats"):
         ps = pop_info["stats"]
+        age_pop = ctx.get("age_pop_info") or {}
+        age_suffix = f" | {age_pop['summary']}" if age_pop.get("success") and age_pop.get("summary") else ""
         lines.append(
-            f"- 행정동 인구({ps.get('행정동명', '')}): {int(ps.get('총_인구수', 0)):,}명 / {int(ps.get('총_세대수', 0)):,}세대"
+            f"- 행정동 인구({ps.get('행정동명', '')}): {int(ps.get('총_인구수', 0)):,}명 / {int(ps.get('총_세대수', 0)):,}세대{age_suffix}"
         )
+    anchor = ctx.get("anchor_info") or {}
+    if anchor.get("success") and anchor.get("brands_300m"):
+        lines.append(f"- 300m 앵커 브랜드: {', '.join(anchor['brands_300m'][:5])}")
     fac_brief = []
     for k_lbl, s_lbl in [("병원 (HP8)", "병원"), ("학원 (AC5)", "학원"), ("대형마트 (MT1)", "대형마트"), ("편의점 (CS2)", "편의점")]:
         it = fac_map.get(k_lbl)

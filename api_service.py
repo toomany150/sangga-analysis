@@ -41,7 +41,24 @@ MOIS_ADMM_POP_URL = (
 MOIS_STDG_POP_URL = (
     "https://apis.data.go.kr/1741000/stdgPpltnHhStus/selectStdgPpltnHhStus"
 )
+MOIS_ADMM_AGE_POP_URL = (
+    "https://apis.data.go.kr/1741000/admmSexdAgePpltn/selectAdmmSexdAgePpltn"
+)
 VWORLD_LAND_USE_URL = "https://api.vworld.kr/ned/data/getLandUseAttr"
+
+# 상권 등급 검증용 핵심 앵커 브랜드 (카카오 키워드 병렬 탐지)
+ANCHOR_BRAND_KEYWORDS: list[tuple[str, str, tuple[str, ...]]] = [
+    ("스타벅스", "프리미엄 카페", ("스타벅스",)),
+    ("올리브영", "H&B 앵커", ("올리브영",)),
+    ("다이소", "생활용품 앵커", ("다이소",)),
+    ("메가MGC커피", "저가 커피", ("메가MGC커피", "메가커피")),
+    ("컴포즈커피", "저가 커피", ("컴포즈커피",)),
+    ("이디야커피", "프랜차이즈 카페", ("이디야",)),
+    ("맥도날드", "대형 QSR", ("맥도날드",)),
+    ("버거킹", "대형 QSR", ("버거킹",)),
+    ("파리바게뜨", "베이커리", ("파리바게뜨",)),
+    ("배스킨라빈스", "디저트", ("배스킨라빈스",)),
+]
 
 DEFAULT_TIMEOUT = 10
 
@@ -1691,6 +1708,249 @@ def fetch_admin_dong_population(
     }
 
 
+def fetch_anchor_brands_nearby(
+    kakao_api_key: str,
+    x: float,
+    y: float,
+    radius: int = 500,
+) -> dict[str, Any]:
+    """반경 300m·500m 내 대기업 검증 핵심 앵커 브랜드(스타벅스·올리브영·다이소 등)를 병렬 탐지합니다."""
+    api_key = (kakao_api_key or "").strip()
+    if not api_key:
+        return {
+            "success": False,
+            "count_300m": 0,
+            "count_500m": 0,
+            "brands_300m": [],
+            "brands_500m": [],
+            "rows": [],
+            "summary": "KAKAO_REST_API_KEY 미설정",
+        }
+
+    headers = {"Authorization": f"KakaoAK {api_key}"}
+
+    def _probe_brand(
+        brand_name: str, role_label: str, match_tokens: tuple[str, ...]
+    ) -> Optional[dict[str, Any]]:
+        try:
+            resp = requests.get(
+                KAKAO_KEYWORD_URL,
+                headers=headers,
+                params={
+                    "query": brand_name,
+                    "x": str(x),
+                    "y": str(y),
+                    "radius": str(radius),
+                    "size": "5",
+                    "sort": "distance",
+                },
+                timeout=6,
+            )
+            if not resp.ok:
+                return None
+            docs = resp.json().get("documents") or []
+            matched_docs = []
+            for doc in docs:
+                pname = (doc.get("place_name") or "").strip()
+                if any(tok in pname for tok in match_tokens):
+                    dist = int(doc["distance"]) if str(doc.get("distance", "")).isdigit() else radius
+                    matched_docs.append((pname, dist))
+            if not matched_docs:
+                return None
+            matched_docs.sort(key=lambda item: item[1])
+            nearest_name, nearest_dist = matched_docs[0]
+            cnt_300 = sum(1 for _, d in matched_docs if d <= 300)
+            return {
+                "브랜드": brand_name,
+                "구분": role_label,
+                "최단거리(m)": nearest_dist,
+                "300m 내": cnt_300,
+                "500m 내": len(matched_docs),
+                "최근접 매장명": nearest_name,
+            }
+        except Exception:
+            return None
+
+    found_rows: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=6) as executor:
+        futs = [
+            executor.submit(_probe_brand, b_name, role, tokens)
+            for b_name, role, tokens in ANCHOR_BRAND_KEYWORDS
+        ]
+        for fut in as_completed(futs):
+            res = fut.result()
+            if res is not None:
+                found_rows.append(res)
+
+    found_rows.sort(key=lambda r: r["최단거리(m)"])
+    brands_300 = [f"{r['브랜드']}({r['최단거리(m)']}m)" for r in found_rows if r["최단거리(m)"] <= 300]
+    brands_500 = [f"{r['브랜드']}({r['최단거리(m)']}m)" for r in found_rows]
+
+    if brands_300:
+        summary = f"반경 300m 내 {len(brands_300)}개 앵커 브랜드({', '.join(brands_300[:5])})"
+    elif brands_500:
+        summary = f"반경 500m 내 {len(brands_500)}개 앵커 브랜드({', '.join(brands_500[:5])})"
+    else:
+        summary = "반경 500m 내 주요 앵커 브랜드 미탐지 (생활밀착 근린 상권 성격)"
+
+    return {
+        "success": True,
+        "count_300m": len(brands_300),
+        "count_500m": len(brands_500),
+        "brands_300m": brands_300,
+        "brands_500m": brands_500,
+        "rows": found_rows,
+        "summary": summary,
+    }
+
+
+def fetch_admin_dong_age_population(
+    data_go_kr_key: str,
+    region_info: dict[str, Any],
+) -> dict[str, Any]:
+    """행정동 코드 기반으로 행정안전부 성·연령별 주민등록 인구 비중(20~30대/40~50대/60대+)을 조회합니다."""
+    h_code = str(region_info.get("h_code") or "")
+    h_name = str(region_info.get("h_name") or region_info.get("b_name") or "")
+    target_dong_name = str(region_info.get("dong") or "").strip()
+
+    decoded_key = decode_data_go_kr_key(data_go_kr_key)
+    if not decoded_key or not h_code:
+        return {
+            "success": False,
+            "h_code": h_code,
+            "h_name": h_name,
+            "stats": None,
+            "rows": [],
+            "summary": "",
+            "notice": "행정동 코드 또는 DATA_GO_KR_API_KEY가 없어 연령별 인구를 조회하지 못했습니다.",
+        }
+
+    ym_list = _recent_yyyymm_candidates(2)
+    try:
+        resp = requests.get(
+            MOIS_ADMM_AGE_POP_URL,
+            params={
+                "serviceKey": decoded_key,
+                "admmCd": h_code,
+                "srchFrYm": ym_list[-1],
+                "srchToYm": ym_list[0],
+                "lv": "3",
+                "regSeCd": "1",
+                "type": "JSON",
+                "numOfRows": "100",
+                "pageNo": "1",
+            },
+            timeout=20,
+        )
+        if not resp.ok:
+            raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:140]}")
+        data = resp.json()
+        if "OpenAPI_ServiceResponse" in data:
+            hdr = data["OpenAPI_ServiceResponse"].get("cmmMsgHeader", {})
+            raise RuntimeError(hdr.get("returnAuthMsg") or hdr.get("errMsg") or "인증 오류")
+
+        root = data.get("Response") or data.get("response") or data
+        items_container = root.get("items") or (root.get("body") or {}).get("items") or {}
+        items = (
+            items_container.get("item")
+            if isinstance(items_container, dict)
+            else items_container
+        )
+        if isinstance(items, dict):
+            items = [items]
+        if not items:
+            raise RuntimeError("조회된 연령별 인구 데이터가 없습니다.")
+
+        matched = [it for it in items if str(it.get("admmCd") or "").strip() == h_code]
+        if not matched and target_dong_name:
+            matched = [
+                it
+                for it in items
+                if str(it.get("dongNm") or it.get("admmNm") or "").strip() == target_dong_name
+            ]
+        if not matched:
+            raise RuntimeError("해당 행정동 코드와 일치하는 항목이 없습니다.")
+
+        dong_totals = [
+            it
+            for it in matched
+            if not str(it.get("tong") or "").strip() and not str(it.get("ban") or "").strip()
+        ]
+        candidates = dong_totals if dong_totals else matched
+        candidates.sort(key=lambda x: str(x.get("statsYm") or ""), reverse=True)
+        row = candidates[0]
+
+        def _age_sum(decs: tuple[int, ...]) -> int:
+            total_v = 0
+            for d in decs:
+                total_v += _parse_int_safe(row.get(f"male{d}AgeNmprCnt"))
+                total_v += _parse_int_safe(row.get(f"feml{d}AgeNmprCnt"))
+            return total_v
+
+        age_0_10 = _age_sum((0, 10))
+        age_20_30 = _age_sum((20, 30))
+        age_40_50 = _age_sum((40, 50))
+        age_60_plus = _age_sum((60, 70, 80, 90, 100))
+        tot = _parse_int_safe(row.get("totNmprCnt")) or (
+            age_0_10 + age_20_30 + age_40_50 + age_60_plus
+        )
+        if tot <= 0:
+            raise RuntimeError("총인구수가 0입니다.")
+
+        groups = [
+            ("0~10대 (유소년·청소년)", age_0_10, round(age_0_10 / tot * 100, 1)),
+            ("20~30대 (MZ·청년층)", age_20_30, round(age_20_30 / tot * 100, 1)),
+            ("40~50대 (핵심 소비층)", age_40_50, round(age_40_50 / tot * 100, 1)),
+            ("60대 이상 (시니어층)", age_60_plus, round(age_60_plus / tot * 100, 1)),
+        ]
+        # 주력 소비 연령층 (20~30대 / 40~50대 / 60대+ 중 최대 비중)
+        adult_groups = groups[1:]
+        dominant = max(adult_groups, key=lambda g: g[1])
+        latest_ym = str(row.get("statsYm") or "")
+
+        summary = (
+            f"20~30대 {groups[1][2]}% · 40~50대 {groups[2][2]}% · 60대+ {groups[3][2]}% "
+            f"(주력: {dominant[0].split(' ')[0]})"
+        )
+        table_rows = [
+            {"연령대 구분": lbl, "인구수": f"{cnt:,}명", "비중(%)": f"{pct}%"}
+            for lbl, cnt, pct in groups
+        ]
+        return {
+            "success": True,
+            "source_label": "행정안전부 행정동 성·연령별 주민등록 인구 API",
+            "h_code": h_code,
+            "h_name": h_name,
+            "stats": {
+                "기준년월": latest_ym,
+                "행정동명": h_name,
+                "총_인구수": tot,
+                "0_10대_비중": groups[0][2],
+                "20_30대_인구": age_20_30,
+                "20_30대_비중": groups[1][2],
+                "40_50대_인구": age_40_50,
+                "40_50대_비중": groups[2][2],
+                "60대이상_인구": age_60_plus,
+                "60대이상_비중": groups[3][2],
+                "주력_연령층": dominant[0],
+            },
+            "rows": table_rows,
+            "summary": summary,
+            "notice": "",
+        }
+    except Exception as exc:
+        return {
+            "success": False,
+            "source_label": "연령별 인구 API 대기/오류",
+            "h_code": h_code,
+            "h_name": h_name,
+            "stats": None,
+            "rows": [],
+            "summary": "",
+            "notice": f"행정동 연령별 인구 조회 실패: {exc}",
+        }
+
+
 # -----------------------------------------------------------------------------
 # 5. 2단계 + 4단계 전체 파이프라인 통합 오케스트레이터
 # -----------------------------------------------------------------------------
@@ -1704,7 +1964,7 @@ def run_stage2_external_analysis(
     has_land_pdf: bool = False,
     vworld_api_key: str = "",
 ) -> dict[str, Any]:
-    """외부 API(카카오 좌표/집객시설, 상가업소 반경 집계, PNU 토지이용계획, 4단계 정밀 배후·교통·인구)를 일괄 실행합니다."""
+    """외부 API(카카오 좌표/집객시설/앵커브랜드, 상가업소 반경 집계, PNU 토지이용, 500m 주거세대·버스·행정동/연령별 인구)를 병렬 실행합니다."""
     # 1) 지번 주소 → 위도/경도 좌표 변환
     geocode = geocode_address_kakao(
         kakao_api_key=kakao_api_key,
@@ -1733,14 +1993,16 @@ def run_stage2_external_analysis(
         "residential_500m": {"success": False, "rows": [], "complex_count": 0, "total_residential_units": 0},
         "bus_stops": {"success": False, "count_300m": None, "count_500m": None, "major_names": []},
         "population": {"success": False, "stats": None},
+        "age_population": {"success": False, "stats": None, "rows": [], "summary": ""},
+        "anchor_brands": {"success": False, "count_300m": 0, "count_500m": 0, "rows": [], "summary": ""},
     }
 
-    # 2) 좌표 확보 시 2·4단계 API + (PDF 미첨부 시) PNU 토지이용 API까지 전부 동시 병렬 실행
+    # 2) 좌표 확보 시 2·4단계 API + 앵커 브랜드 + 연령별 인구 + PNU 토지이용까지 전부 동시 병렬 실행
     land_use_auto: Optional[dict[str, Any]] = None
     if geocode["success"] and geocode["x"] is not None and geocode["y"] is not None:
         x_val = float(geocode["x"])
         y_val = float(geocode["y"])
-        with ThreadPoolExecutor(max_workers=6) as executor:
+        with ThreadPoolExecutor(max_workers=8) as executor:
             fut_fac = executor.submit(
                 fetch_kakao_key_facilities, kakao_api_key, x_val, y_val, (300, 500)
             )
@@ -1770,6 +2032,13 @@ def run_stage2_external_analysis(
                 x_val,
                 y_val,
             )
+            fut_anchor = executor.submit(
+                fetch_anchor_brands_nearby,
+                kakao_api_key,
+                x_val,
+                y_val,
+                500,
+            )
             fut_land = (
                 executor.submit(
                     fetch_land_use_by_pnu,
@@ -1786,16 +2055,20 @@ def run_stage2_external_analysis(
             fut_pop = executor.submit(
                 fetch_admin_dong_population, data_go_kr_key, region_info
             )
+            fut_age_pop = executor.submit(
+                fetch_admin_dong_age_population, data_go_kr_key, region_info
+            )
 
             facilities = fut_fac.result()
             commercial_stores = fut_stores.result()
             residential_500m = fut_res.result()
             bus_stops = fut_bus.result()
+            anchor_brands = fut_anchor.result()
             population = fut_pop.result()
+            age_population = fut_age_pop.result()
             if fut_land is not None:
                 land_use_auto = fut_land.result()
 
-            # 반경 200m 내 학교 감지 시 토지이용계획 행위제한에 상대보호구역 안내 보강
             schools_200 = facilities.get("schools_within_200m") or []
             if land_use_auto and land_use_auto.get("success") and schools_200:
                 lup = land_use_auto.get("land_use_plan") or {}
@@ -1816,6 +2089,8 @@ def run_stage2_external_analysis(
                 "residential_500m": residential_500m,
                 "bus_stops": bus_stops,
                 "population": population,
+                "age_population": age_population,
+                "anchor_brands": anchor_brands,
             }
     elif not has_land_pdf:
         land_use_auto = fetch_land_use_by_pnu(

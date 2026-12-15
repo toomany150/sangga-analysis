@@ -118,6 +118,11 @@ def init_session_state() -> None:
         "analysis_status": None,  # "success" | "no_api_key" | "error"
         "analysis_message": "",
         "field_memo": "",
+        "site_checklist": {
+            "micro_location": [],
+            "facilities": [],
+            "price_level": None,
+        },
         "uploader_reset_nonce": 0,
     }
     for key, value in defaults.items():
@@ -142,6 +147,11 @@ def reset_analysis_state() -> None:
     st.session_state["analysis_status"] = None
     st.session_state["analysis_message"] = ""
     st.session_state["field_memo"] = ""
+    st.session_state["site_checklist"] = {
+        "micro_location": [],
+        "facilities": [],
+        "price_level": None,
+    }
     st.session_state["uploader_reset_nonce"] += 1
 
 
@@ -549,6 +559,8 @@ def render_core_kpi_and_data_panel(
     res_500 = backdrop.get("residential_500m") or {}
     bus_info = backdrop.get("bus_stops") or {}
     pop_info = backdrop.get("population") or {}
+    age_pop_info = backdrop.get("age_population") or {}
+    anchor_info = backdrop.get("anchor_brands") or {}
     region_info = backdrop.get("region") or {}
 
     pnu_value = ledger.get("고유번호_PNU", "미기재")
@@ -581,11 +593,25 @@ def render_core_kpi_and_data_panel(
     with kpi_cols[3]:
         if pop_info.get("success") and pop_info.get("stats"):
             ps = pop_info["stats"]
-            bus_delta = f"버스 300m {bus_info.get('count_300m', 0)}개소" if bus_info.get("success") else f"{int(ps.get('총_세대수', 0)):,}세대"
+            if age_pop_info.get("success") and age_pop_info.get("stats"):
+                a_st = age_pop_info["stats"]
+                dom_lbl = str(a_st.get("주력_연령층") or "").split(" ")[0]
+                if "20~30" in dom_lbl:
+                    kpi4_delta = f"주력 20~30대 {a_st.get('20_30대_비중', 0)}%"
+                elif "40~50" in dom_lbl:
+                    kpi4_delta = f"주력 40~50대 {a_st.get('40_50대_비중', 0)}%"
+                elif "60" in dom_lbl:
+                    kpi4_delta = f"주력 60대+ {a_st.get('60대이상_비중', 0)}%"
+                else:
+                    kpi4_delta = f"20~30대 {a_st.get('20_30대_비중', 0)}%"
+            elif bus_info.get("success"):
+                kpi4_delta = f"버스 300m {bus_info.get('count_300m', 0)}개소"
+            else:
+                kpi4_delta = f"{int(ps.get('총_세대수', 0)):,}세대"
             st.metric(
                 f"{region_info.get('dong') or '행정동'} 인구",
                 f"{int(ps.get('총_인구수', 0)):,}명",
-                delta=bus_delta,
+                delta=kpi4_delta,
                 border=True,
             )
         else:
@@ -596,16 +622,17 @@ def render_core_kpi_and_data_panel(
                 border=True,
             )
 
-    # 입지·상권 전체 원본 데이터 표 (누락 0건 — 6개 깔끔한 탭으로 통합)
+    # 입지·상권 전체 원본 데이터 표 (누락 0건 — 7개 깔끔한 탭으로 통합)
     with st.expander("📊 입지·상권·서류 전체 정밀 데이터 표 보기 (1·2·4단계)", expanded=False):
-        t_doc, t_land, t_fac, t_store, t_res, t_trans = st.tabs(
+        t_doc, t_land, t_fac, t_store, t_res, t_trans, t_anchor = st.tabs(
             [
                 "1. 매물·건축물대장",
                 "2. 토지이용계획",
                 "3. 집객시설(300·500m)",
                 "4. 업종분포(300·500·1000m)",
                 "5. 500m 주거세대수",
-                "6. 버스·행정동 인구",
+                "6. 버스·행정동·연령별 인구",
+                "7. 앵커 브랜드",
             ]
         )
 
@@ -764,6 +791,34 @@ def render_core_kpi_and_data_panel(
                 else:
                     st.info(pop_info.get("notice") or "행정동 인구 조회 정보 없음")
 
+                st.caption("연령대별 인구 비중 (행정안전부)")
+                if age_pop_info.get("success") and age_pop_info.get("rows"):
+                    st.badge(age_pop_info.get("summary", "연령대별 인구 집계"), color="blue")
+                    st.dataframe(
+                        pd.DataFrame(age_pop_info["rows"]),
+                        hide_index=True,
+                        width="stretch",
+                        alt="행정동 연령대별 인구 비중 표",
+                    )
+                else:
+                    st.info(age_pop_info.get("notice") or "연령대별 인구 조회 정보 없음")
+
+        with t_anchor:
+            st.caption("반경 300m·500m 검증 앵커 브랜드 입점 현황 (카카오 로컬)")
+            if anchor_info.get("success") and anchor_info.get("rows"):
+                st.badge(anchor_info.get("summary", "앵커 브랜드 입점"), color="green")
+                st.dataframe(
+                    pd.DataFrame(anchor_info["rows"]),
+                    hide_index=True,
+                    width="stretch",
+                    alt="반경 300m 및 500m 검증 앵커 브랜드 표",
+                )
+            else:
+                st.info(
+                    anchor_info.get("notice")
+                    or "반경 500m 이내 주요 앵커 브랜드(스타벅스·올리브영·다이소 등)가 탐지되지 않았습니다."
+                )
+
 
 def render_outputs_and_proposal(
     parsed_result: dict[str, Any],
@@ -781,6 +836,7 @@ def render_outputs_and_proposal(
     current_gemini_key: str,
     supabase_url: str,
     supabase_key: str,
+    site_checklist: Optional[dict[str, Any]] = None,
 ) -> None:
     """ASDIE 3종 텍스트(네이버블로그/네이버광고/당근광고) + 카톡용 1장 고객제안서(JPG/PDF) + 저장 버튼을 표시합니다."""
     st.divider()
@@ -811,6 +867,7 @@ def render_outputs_and_proposal(
                     "daangn_text": daangn_text,
                     "daangn_body_len": daangn_body_len,
                     "field_memo": field_memo,
+                    "site_checklist": site_checklist or {},
                     "has_html_file": has_html_file,
                     "has_land_pdf": has_land_pdf,
                 }
@@ -850,6 +907,7 @@ def render_outputs_and_proposal(
                             cross_check_warnings=cross_check_warnings,
                             stage2_result=stage2_result,
                             field_memo=field_memo,
+                            site_checklist=site_checklist,
                         )
                         new_blog = build_naver_blog_text(
                             parsed_result, cross_check_warnings, stage2_result, new_report, field_memo
@@ -1124,6 +1182,12 @@ with st.sidebar:
                         st.session_state["daangn_text"] = p.get("daangn_text") or ""
                         st.session_state["daangn_body_len"] = int(p.get("daangn_body_len") or 0)
                         st.session_state["field_memo"] = p.get("field_memo") or ""
+                        st.session_state["site_checklist"] = p.get("site_checklist") or {
+                            "micro_location": [],
+                            "facilities": [],
+                            "price_level": None,
+                        }
+                        st.session_state["uploader_reset_nonce"] += 1
                         st.session_state["proposal_photo_bytes"] = None
                         st.session_state["current_record_id"] = rec.get("id")
                         st.session_state["extracted_raw"] = {
@@ -1250,6 +1314,32 @@ with st.container(border=True):
         )
         st.caption("첨부 시 카톡용 1장 고객제안서에 삽입됩니다.")
 
+    saved_checklist = st.session_state.get("site_checklist") or {}
+    pill_c1, pill_c2 = st.columns(2)
+    with pill_c1:
+        micro_loc_selected = st.pills(
+            "현장 미세입지 체크 (선택 · 복수 가능)",
+            options=["대로변", "코너(양면 노출)", "횡단보도 앞", "퇴근 동선", "전면 5m↑", "이면도로"],
+            selection_mode="multi",
+            default=saved_checklist.get("micro_location") or [],
+            key=f"pills_micro_{nonce}",
+        )
+    with pill_c2:
+        fac_selected = st.pills(
+            "핵심 설비·조건 체크 (선택 · 복수 가능)",
+            options=["배기 덕트", "도시가스", "전기 15kW↑", "내부 화장실", "주차 용이", "무권리"],
+            selection_mode="multi",
+            default=saved_checklist.get("facilities") or [],
+            key=f"pills_fac_{nonce}",
+        )
+    price_selected = st.pills(
+        "주변 시세 대비 임대료 수준 (선택 · 1개)",
+        options=["주변 대비 저렴", "적정 시세", "프리미엄 입지"],
+        selection_mode="single",
+        default=saved_checklist.get("price_level"),
+        key=f"pills_price_{nonce}",
+    )
+
     field_memo_input = st.text_area(
         "매물 조건 · 현장 메모 · 점주 인터뷰 내용 (HTML 미첨부 시 여기에 임대조건·면적 등을 입력하세요)",
         value=st.session_state["field_memo"],
@@ -1273,7 +1363,13 @@ with st.container(border=True):
 # 9. 원클릭 통합 분석 실행
 # -----------------------------------------------------------------------------
 if run_integrated:
+    current_checklist: dict[str, Any] = {
+        "micro_location": list(micro_loc_selected or []),
+        "facilities": list(fac_selected or []),
+        "price_level": price_selected,
+    }
     st.session_state["field_memo"] = field_memo_input
+    st.session_state["site_checklist"] = current_checklist
 
     if building_pdf_file is None:
         st.warning("필수 서류가 누락되었습니다: 파일 2 (건축물대장 표제부/전유부 PDF)")
@@ -1349,9 +1445,9 @@ if run_integrated:
                 st.session_state["analysis_message"] = f"Gemini 서류 추출 오류: {exc}"
                 st.rerun()
 
-            # [Step 3] 2·4단계 외부 API 일괄 조회 (카카오 + 상권 300/500/1000m + 500m 주거세대수 + 버스 + 행정동 인구 + PNU 토지이용)
+            # [Step 3] 2·4단계 외부 API 일괄 조회 (카카오 + 상권 300/500/1000m + 500m 주거세대수 + 버스 + 행정동·연령별 인구 + 앵커 브랜드 + PNU 토지이용)
             status_box.write(
-                "3/4 단계: 입지·상권(300m·500m·1,000m)·500m 주거 세대수·버스정류장·행정동 인구·토지이용 API 조회 중..."
+                "3/4 단계: 입지·상권(300m·500m·1,000m)·500m 주거 세대수·버스·연령대 인구·앵커 브랜드·토지이용 API 조회 중..."
             )
             ledger_info = parsed_dict["building_ledger"]
             html_info_dict = parsed_dict["html_info"]
@@ -1383,6 +1479,7 @@ if run_integrated:
                     cross_check_warnings=warnings,
                     stage2_result=stage2_res,
                     field_memo=raw_now["field_memo"],
+                    site_checklist=current_checklist,
                 )
                 blog_str = build_naver_blog_text(
                     parsed_dict, warnings, stage2_res, stage3_report_dict, raw_now["field_memo"]
@@ -1465,6 +1562,7 @@ elif status == "success" and parsed_result and raw_data:
         current_gemini_key=gemini_api_key,
         supabase_url=supabase_url,
         supabase_key=supabase_key,
+        site_checklist=st.session_state.get("site_checklist"),
     )
 
     if raw_data.get("building_pdf_text") or raw_data.get("html_text"):
