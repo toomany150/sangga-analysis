@@ -273,8 +273,13 @@ def is_missing_value(value: str) -> bool:
     return normalized in {"", "미기재", "없음", "해당 없음", "-", "N/A", "null"}
 
 
-def build_cross_check_warnings(result: DocumentExtractionResult) -> list[dict[str, str]]:
+def build_cross_check_warnings(
+    result: DocumentExtractionResult,
+    has_html_file: bool = True,
+) -> list[dict[str, str]]:
     """HTML과 건축물대장 간의 핵심 항목(건축물용도, 사용승인일)을 교차 검증합니다."""
+    if not has_html_file:
+        return []
     warnings: list[dict[str, str]] = []
 
     html_use = result.html_info.표기된_건축물용도.strip()
@@ -345,21 +350,31 @@ def extract_structured_data_with_gemini(
     land_pdf_text: Optional[str],
     field_memo: str,
 ) -> DocumentExtractionResult:
-    """Gemini 2.5 Flash와 Pydantic 스키마를 사용해 3종 서류에서 구조화 데이터를 추출합니다."""
+    """Gemini와 Pydantic 스키마를 사용해 서류 및 텍스트 메모에서 구조화 데이터를 추출합니다."""
     client = genai.Client(api_key=api_key)
+    has_html = bool((html_text or "").strip())
 
     system_instruction = (
         "당신은 대한민국 상업용 부동산(상가) 전문 공인중개사 보조 AI입니다. "
-        "제공된 중개대상물정보 HTML 본문, 건축물대장 PDF 본문, (선택) 토지이용계획확인서 PDF 본문에서 "
-        "사실에 근거한 정확한 정보만 JSON 스키마에 맞춰 추출하세요.\n"
-        "- 문서에 없는 정보는 추측하지 말고 '미기재'로 표기하세요.\n"
+        "제공된 (선택) 중개대상물정보 HTML/TXT 본문, 건축물대장 PDF 본문, (선택) 토지이용계획확인서 PDF 본문, "
+        "그리고 하단 텍스트 입력창(매물 조건·현장 메모·점주 인터뷰)에서 사실에 근거한 정확한 정보만 JSON 스키마에 맞춰 추출하세요.\n"
+        "- 문서나 텍스트에 없는 정보는 추측하지 말고 '미기재'로 표기하세요.\n"
+        "- 중개대상물정보 HTML이 미첨부된 경우, [4. 현장 메모 및 매물 조건 텍스트]와 [2. 건축물대장 PDF]에서 "
+        "소재지, 전용면적(㎡), 계약면적(㎡), 해당층/총층, 보증금, 월세, 관리비, 권리금, 주차대수, 건축물용도, 사용승인일을 "
+        "최대한 정확히 추출해 html_info 필드에 채워 넣으세요.\n"
         "- 건축물대장의 19자리 고유번호(PNU)는 하이픈(-)과 공백을 모두 제거한 숫자 19자리로 추출하세요.\n"
         "- 토지이용계획확인서가 미첨부된 경우 land_use_plan은 반드시 null로 반환하세요.\n"
-        "- cross_check에서는 HTML의 '표기된_건축물용도' 및 '사용승인일'을 건축물대장의 '실제_건축물용도' 및 '사용승인일'과 "
-        "엄격하게 대조하여 실질적 불일치가 있으면 true와 구체적 사유를 작성하세요. "
-        "(단, 날짜 표기 형식 차이 예: 2010.05.01 vs 2010-05-01은 일치로 판단합니다.)"
+        "- cross_check는 중개대상물정보 HTML이 첨부된 경우에만 HTML의 '표기된_건축물용도' 및 '사용승인일'을 "
+        "건축물대장의 실제 내용과 대조해 실질적 불일치가 있으면 true와 사유를 작성하세요. "
+        "HTML이 미첨부된 경우 건축물용도_불일치와 사용승인일_불일치는 반드시 false로 반환하세요. "
+        "(날짜 표기 형식 차이 예: 2010.05.01 vs 2010-05-01은 일치로 판단합니다.)"
     )
 
+    html_section = (
+        html_text
+        if has_html
+        else "(미첨부 — 아래 [4. 현장 메모 및 매물 조건 텍스트]와 [2. 건축물대장 PDF]에서 매물 조건·임대정보를 추출해 html_info에 채워 넣으세요. cross_check 불일치 항목은 모두 false로 반환하세요.)"
+    )
     land_section = (
         land_pdf_text
         if land_pdf_text
@@ -368,14 +383,14 @@ def extract_structured_data_with_gemini(
     memo_section = field_memo.strip() if field_memo.strip() else "(입력 없음)"
 
     prompt = (
-        "아래 상가 서류 원문을 분석하여 지정된 JSON 스키마로 추출하고 교차 검증 결과를 작성해 주세요.\n\n"
-        "==================== [1. 중개대상물정보 HTML 원문] ====================\n"
-        f"{html_text}\n\n"
+        "아래 상가 서류 원문 및 매물 조건 텍스트를 분석하여 지정된 JSON 스키마로 추출하고 교차 검증 결과를 작성해 주세요.\n\n"
+        "==================== [1. 중개대상물정보 HTML/TXT 원문] ====================\n"
+        f"{html_section}\n\n"
         "==================== [2. 건축물대장 PDF 원문] ====================\n"
         f"{building_pdf_text}\n\n"
         "==================== [3. 토지이용계획확인서 PDF 원문] ====================\n"
         f"{land_section}\n\n"
-        "==================== [4. 현장 메모 및 점주 인터뷰 (참고용)] ====================\n"
+        "==================== [4. 현장 메모 · 매물 조건 · 점주 인터뷰 텍스트] ====================\n"
         f"{memo_section}\n"
     )
 
@@ -476,7 +491,7 @@ def render_extraction_tables(
     st.subheader("📋 1단계. 서류 추출 및 교차 검증 결과")
     tab_html, tab_ledger, tab_land = st.tabs(
         [
-            "1. 중개대상물정보 (HTML)",
+            "1. 매물 조건·임대정보 (HTML / 텍스트)",
             "2. 건축물대장 (PDF)",
             "3. 토지이용계획 (PDF / PNU 자동조회)",
         ]
@@ -982,19 +997,24 @@ def render_raw_text_preview(raw_data: dict[str, Any], expanded: bool = False) ->
     with st.expander("📄 추출된 원문 텍스트 미리보기 (HTML 정제본 / PDF 추출본)", expanded=expanded):
         preview_tabs = st.tabs(
             [
-                f"중개대상물 HTML ({len(raw_data['html_text']):,}자)",
+                f"중개대상물 HTML/TXT ({len(raw_data.get('html_text') or ''):,}자)",
                 f"건축물대장 PDF ({raw_data['building_pages']}p / {len(raw_data['building_pdf_text']):,}자)",
                 "토지이용계획확인서 PDF",
             ]
         )
         with preview_tabs[0]:
-            st.text_area(
-                "중개대상물정보 HTML 정제 본문",
-                value=raw_data["html_text"],
-                height=300,
-                disabled=True,
-                key="preview_html_text_area",
-            )
+            if raw_data.get("html_text"):
+                st.text_area(
+                    "중개대상물정보 HTML/TXT 정제 본문",
+                    value=raw_data["html_text"],
+                    height=300,
+                    disabled=True,
+                    key="preview_html_text_area",
+                )
+            else:
+                st.caption(
+                    "중개대상물정보 파일이 첨부되지 않았습니다. 아래 텍스트 입력 내용과 건축물대장 PDF를 기준으로 분석했습니다."
+                )
         with preview_tabs[1]:
             st.text_area(
                 "건축물대장 PDF 추출 본문",
@@ -1152,10 +1172,13 @@ with st.container(border=True):
     col1, col2, col3 = st.columns(3)
     with col1:
         html_file = st.file_uploader(
-            "파일 1 (필수): 중개대상물정보 HTML (.html)",
-            type=["html", "htm"],
+            "파일 1 (선택): 중개대상물정보 (.html / .txt)",
+            type=["html", "htm", "txt"],
             key=f"upload_html_{nonce}",
-            help="줄바꿈 방지 유니코드 문자(\\u2060, \\u200b)는 자동으로 정제됩니다.",
+            help="줄바꿈 방지 유니코드 문자(\\u2060, \\u200b)는 자동으로 정제됩니다. 미첨부 시 아래 텍스트 입력 내용을 사용합니다.",
+        )
+        st.caption(
+            "미첨부 시 아래 텍스트 입력창과 건축물대장 PDF에서 매물 조건을 자동 추출합니다."
         )
     with col2:
         building_pdf_file = st.file_uploader(
@@ -1175,12 +1198,12 @@ with st.container(border=True):
         )
 
     field_memo_input = st.text_area(
-        "현장 메모 및 점주 인터뷰 내용 (선택)",
+        "매물 조건 · 현장 메모 · 점주 인터뷰 내용 (HTML 미첨부 시 여기에 매물 정보를 입력하세요)",
         value=st.session_state["field_memo"],
-        height=115,
+        height=140,
         placeholder=(
-            "예) 전면 폭 6m, 코너 자리, 현재 카페 운영 중(월매출 약 2,500만 원), "
-            "주방 덕트 설치 가능 여부 확인 완료, 주 출입구 계단 2단 있음..."
+            "예) 전용 49.5㎡, 1층/5층, 보증금 3,000만원 / 월세 180만원 / 관리비 15만원 / 권리금 없음, 주차 8대\n"
+            "전면 폭 6m, 코너 자리, 현재 카페 운영 중(월매출 약 2,500만원), 주방 덕트 설치 가능..."
         ),
         key=f"field_memo_widget_{nonce}",
     )
@@ -1189,19 +1212,17 @@ with st.container(border=True):
         "🚀 통합 분석 실행",
         type="primary",
         width="stretch",
-        help="버튼 한 번으로 1단계 서류 추출·검증, 2단계 외부 API 조회, 3단계 AI 리포트·블로그 HTML 생성까지 자동 실행합니다.",
+        help="건축물대장 PDF만 있어도 실행됩니다. 버튼 한 번으로 1~4단계 통합 분석과 블로그 HTML 생성까지 자동 실행합니다.",
     )
 
 
 # -----------------------------------------------------------------------------
-# 9. 원클릭 통합 분석 실행 (1단계 서류 파싱 → 2단계 외부 API → 3단계 AI 리포트·HTML)
+# 9. 원클릭 통합 분석 실행 (1단계 서류 파싱 → 2·4단계 외부 API → 3단계 AI 리포트·HTML)
 # -----------------------------------------------------------------------------
 if run_integrated:
     st.session_state["field_memo"] = field_memo_input
 
     missing_files = []
-    if html_file is None:
-        missing_files.append("파일 1: 중개대상물정보 HTML (.html)")
     if building_pdf_file is None:
         missing_files.append("파일 2: 건축물대장 표제부/전유부 PDF (.pdf)")
 
@@ -1210,9 +1231,17 @@ if run_integrated:
     else:
         with st.status("통합 분석을 실행하고 있습니다...", expanded=True) as status_box:
             # [Step 1] 원문 텍스트 정제 및 추출
-            status_box.write("1/4 단계: HTML 유니코드 정제 및 PDF 텍스트 추출 중...")
+            status_box.write("1/4 단계: 서류 텍스트 정제 및 PDF 추출 중...")
             try:
-                html_text = extract_clean_html_text(html_file.getvalue())
+                html_text = ""
+                has_html_file = html_file is not None
+                if html_file is not None:
+                    if html_file.name.lower().endswith(".txt"):
+                        html_text = clean_invisible_chars(
+                            decode_html_bytes(html_file.getvalue())
+                        )
+                    else:
+                        html_text = extract_clean_html_text(html_file.getvalue())
                 building_pdf_text, building_pages = extract_pdf_text(
                     building_pdf_file.getvalue()
                 )
@@ -1222,8 +1251,9 @@ if run_integrated:
                     land_pdf_text, land_pages = extract_pdf_text(land_pdf_file.getvalue())
 
                 st.session_state["extracted_raw"] = {
-                    "html_name": html_file.name,
+                    "html_name": html_file.name if html_file is not None else None,
                     "html_text": html_text,
+                    "has_html_file": has_html_file,
                     "building_name": building_pdf_file.name,
                     "building_pdf_text": building_pdf_text,
                     "building_pages": building_pages,
@@ -1278,7 +1308,10 @@ if run_integrated:
                     land_pdf_text=raw_now["land_pdf_text"] if raw_now["has_land_pdf"] else None,
                     field_memo=raw_now["field_memo"],
                 )
-                warnings = build_cross_check_warnings(result)
+                warnings = build_cross_check_warnings(
+                    result,
+                    has_html_file=raw_now.get("has_html_file", False),
+                )
                 parsed_dict = result.model_dump()
             except Exception as exc:
                 status_box.update(label="1단계 AI 서류 추출 오류", state="error")
@@ -1393,7 +1426,11 @@ elif status == "error":
 elif status == "success" and parsed_result and raw_data:
     st.success(st.session_state["analysis_message"])
 
-    if not st.session_state["cross_check_warnings"]:
+    if not raw_data.get("has_html_file", True):
+        st.info(
+            "ℹ️ 중개대상물정보 파일 미첨부 모드: 건축물대장 PDF와 아래 입력 텍스트(매물 조건·현장 메모)를 기준으로 분석했습니다."
+        )
+    elif not st.session_state["cross_check_warnings"]:
         st.info("✅ 교차 검증 결과: HTML과 건축물대장의 건축물용도 및 사용승인일이 일치합니다.")
 
     render_extraction_tables(
