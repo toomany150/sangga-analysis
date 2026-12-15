@@ -131,6 +131,169 @@ def _draw_rounded_rect(
     draw.rounded_rectangle(box, radius=radius, fill=fill, outline=outline, width=width)
 
 
+def _to_nominal_summary(text: str, max_chars: int = 62) -> str:
+    """서술형 문장을 제안서용 간결한 개조식 요약 문구로 다듬고 내부 대장 헤더/구분선을 제거합니다."""
+    if not text:
+        return ""
+    s = _sanitize_no_pyeong(text)
+    # 내부 대장 구분선/태그 차단
+    if "===" in s or "등록 대장" in s or "기본 접수 정보" in s:
+        return ""
+    s = re.sub(r"[=─━\-]{3,}", " ", s)
+    s = re.sub(r"#[가-힣A-Za-z0-9_]+", "", s)
+    s = re.sub(r"\s+", " ", s).strip()
+
+    # 첫 문장 위주로 핵심만 추출
+    sentences = [seg.strip() for seg in re.split(r"(?<=[.!?])\s+", s) if seg.strip()]
+    core = sentences[0] if sentences else s
+
+    # 서술형 어미를 간결한 개조식(명사형)으로 정리
+    replacements = [
+        (r"에\s*해당하므로\s*", " — "),
+        (r"해야\s*합니다\.?$", " 필수"),
+        (r"확인해야\s*합니다\.?$", " 확인 필수"),
+        (r"필요합니다\.?$", " 필요"),
+        (r"권장합니다\.?$", " 권장"),
+        (r"적합합니다\.?$", " 적합"),
+        (r"유리합니다\.?$", " 유리"),
+        (r"우수합니다\.?$", " 우수"),
+        (r"가능합니다\.?$", " 가능"),
+        (r"입지입니다\.?$", " 입지"),
+        (r"상권입니다\.?$", " 상권"),
+        (r"매물입니다\.?$", " 매물"),
+        (r"집중되어\s*있습니다\.?$", " 집중"),
+        (r"형성되어\s*있습니다\.?$", " 형성"),
+        (r"위치해\s*있습니다\.?$", " 인접"),
+        (r"위치합니다\.?$", " 인접"),
+        (r"결합합니다\.?$", " 결합"),
+        (r"존재합니다\.?$", " 존재"),
+        (r"입니다\.?$", ""),
+        (r"습니다\.?$", ""),
+        (r"됩니다\.?$", ""),
+    ]
+    for pat, rep in replacements:
+        core = re.sub(pat, rep, core)
+    core = re.sub(r"\s+", " ", core).strip(" .·,")
+
+    if len(core) > max_chars:
+        cut = core[:max_chars]
+        last_sp = cut.rfind(" ")
+        if last_sp >= int(max_chars * 0.65):
+            core = cut[:last_sp].rstrip(" ,·/—-")
+        else:
+            core = cut.rstrip(" ,·/—-")
+    return core
+
+
+def _build_concise_summary_rows(
+    report: dict[str, Any],
+    fac_map: dict[str, Any],
+    nearest_station: str,
+    bus_info: dict[str, Any],
+    res_500: dict[str, Any],
+    pop_info: dict[str, Any],
+    region_info: dict[str, Any],
+    sorted_stores: list[dict[str, Any]],
+    area_ex: str,
+    actual_use: str,
+) -> list[tuple[str, str]]:
+    """1장 제안서 하단 박스용 개조식(라벨 + 1줄 요약) 4~5개 항목을 구성합니다."""
+    ai_bullets = [
+        _sanitize_no_pyeong(x)
+        for x in (report.get("제안서용_핵심요약_5줄") or [])
+        if str(x).strip() and "===" not in str(x)
+    ]
+    if len(ai_bullets) >= 3:
+        parsed_rows: list[tuple[str, str]] = []
+        default_labels = ["교통·입지", "배후·수요", "동선 시너지", "추천 전략", "계약 전 체크"]
+        for idx, line in enumerate(ai_bullets[:5]):
+            clean_line = line.lstrip("•-▪ ").strip()
+            if ":" in clean_line and clean_line.index(":") <= 14:
+                lbl, body = clean_line.split(":", 1)
+                lbl = lbl.strip()
+                body = _to_nominal_summary(body.strip(), max_chars=74)
+            else:
+                lbl = default_labels[idx] if idx < len(default_labels) else "핵심 포인트"
+                body = _to_nominal_summary(clean_line, max_chars=74)
+            if body:
+                parsed_rows.append((lbl, body))
+        if parsed_rows:
+            return parsed_rows
+
+    # 구버전 저장본 등 제안서용_핵심요약_5줄이 없는 경우 구조화 데이터 기반 자동 개조식 요약 생성
+    rows: list[tuple[str, str]] = []
+
+    # 1) 교통·입지
+    t_parts: list[str] = []
+    if nearest_station and nearest_station != "인근 역 확인":
+        t_parts.append(nearest_station)
+    if bus_info.get("success"):
+        t_parts.append(f"300m 버스정류장 {bus_info.get('count_300m', 0)}개소(500m {bus_info.get('count_500m', 0)}개소)")
+    hp8 = fac_map.get("병원 (HP8)")
+    ac5 = fac_map.get("학원 (AC5)")
+    if hp8 and int(hp8.get("반경 300m", 0)) > 0:
+        t_parts.append(f"병원 {hp8['반경 300m']}개")
+    if ac5 and int(ac5.get("반경 300m", 0)) > 0:
+        t_parts.append(f"학원 {ac5['반경 300m']}개")
+    if t_parts:
+        rows.append(("교통·입지", " · ".join(t_parts) + " 인접 핵심 집객 입지"))
+    else:
+        rows.append(("교통·입지", _to_nominal_summary(report.get("핵심_상권_유형", ""), 70)))
+
+    # 2) 배후·수요
+    b_parts: list[str] = []
+    if pop_info.get("success") and pop_info.get("stats"):
+        ps = pop_info["stats"]
+        dong_nm = region_info.get("dong") or "행정동"
+        b_parts.append(f"{dong_nm} {int(ps.get('총_인구수', 0)):,}명(세대당 {ps.get('세대당_인구', 0)}명)")
+    tot_u = int(res_500.get("total_residential_units", 0))
+    if tot_u > 0:
+        b_parts.append(
+            f"500m 주거 {res_500.get('complex_count', 0)}개 단지(실측 {tot_u:,}세대·호)"
+        )
+    if b_parts:
+        rows.append(("배후·수요", " · ".join(b_parts) + " — 안정적 고정 배후"))
+    else:
+        rows.append(("배후·수요", _to_nominal_summary(report.get("수요_공급_갭_분석", ""), 72)))
+
+    # 3) 상권·시너지
+    top_s = [
+        f"{str(r['업종']).split('(')[0]}({int(r.get('반경 300m', 0))})"
+        for r in sorted_stores[:3]
+        if int(r.get("반경 300m", 0)) > 0
+    ]
+    syn_short = _to_nominal_summary(report.get("업종_동선_시너지_분석", ""), 50)
+    if top_s and syn_short:
+        rows.append(("동선 시너지", f"300m {', '.join(top_s)} 밀집 → {syn_short}"))
+    elif syn_short:
+        rows.append(("동선 시너지", syn_short))
+
+    # 4) 추천 전략 (raw field_memo 대신 정제된 현장_핵심_포인트 + TOP 3 활용)
+    top_names = [
+        _sanitize_no_pyeong(b.get("업종명", ""))
+        for b in (report.get("추천_업종_TOP3") or [])[:2]
+        if b.get("업종명")
+    ]
+    site_pt = _to_nominal_summary(report.get("현장_핵심_포인트", ""), 36)
+    strat_bits = [f"전용 {area_ex}({actual_use.split('(')[0]})"]
+    if top_names:
+        strat_bits.append(f"{' · '.join(top_names)} 입점 권장")
+    if site_pt:
+        strat_bits.append(site_pt)
+    rows.append(("추천 전략", " — ".join(strat_bits)))
+
+    # 5) 계약 전 체크
+    risks = [
+        _to_nominal_summary(rk, 38)
+        for rk in (report.get("리스크_체크사항") or [])[:2]
+        if _to_nominal_summary(rk, 38)
+    ]
+    if risks:
+        rows.append(("계약 전 체크", " · ".join(risks)))
+
+    return rows[:5]
+
+
 def _crop_cover_image(photo_bytes: bytes, target_w: int, target_h: int) -> Optional[Image.Image]:
     """업로드된 대표 사진을 지정 영역 비율에 맞게 중앙 크롭합니다."""
     try:
@@ -442,12 +605,18 @@ def generate_customer_proposal_files(
     y += hdr_h
 
     top3_list = (report.get("추천_업종_TOP3") or [])[:3]
+    daangn_short_list = report.get("당근용_추천업종_한줄요약") or []
     for idx, biz in enumerate(top3_list):
         rank_txt = f"TOP {biz.get('순위', idx + 1)}"
         biz_name = _sanitize_no_pyeong(biz.get("업종명", ""))
-        reason_combined = _sanitize_no_pyeong(
-            f"{biz.get('추천_사유', '')} ({biz.get('인허가_적합성', '')})"
-        )
+        # 1장 제안서는 한눈에 읽히는 개조식 요약 사유 사용
+        short_reason = ""
+        if idx < len(daangn_short_list) and ":" in str(daangn_short_list[idx]):
+            short_reason = _to_nominal_summary(str(daangn_short_list[idx]).split(":", 1)[1], max_chars=54)
+        if not short_reason:
+            short_reason = _to_nominal_summary(biz.get("추천_사유", ""), max_chars=54)
+        permit_short = _to_nominal_summary(biz.get("인허가_적합성", ""), max_chars=28)
+        reason_combined = f"{short_reason} ({permit_short})" if permit_short else short_reason
         name_lines = _wrap_text(draw, biz_name, f_td_b, 255, max_lines=2)
         reason_lines = _wrap_text(draw, reason_combined, f_td, content_w - 388, max_lines=2)
         line_cnt = max(len(name_lines), len(reason_lines), 1)
@@ -467,42 +636,41 @@ def generate_customer_proposal_files(
     y += 22
 
     # -------------------------------------------------------------------------
-    # 6. 하단 핵심 입지·상권 분석 포인트 박스 (참조 이미지 좌측 네이비 바 스타일, 내용 밀착 높이)
+    # 6. 하단 핵심 입지·상권 분석 포인트 박스 (배지형 개조식 요약 · 가독성 최적화)
     # -------------------------------------------------------------------------
     footer_y = CANVAS_H - 68
     max_box_bottom = footer_y - 24
 
-    diag_lines = report.get("입지_상권_진단_3줄") or []
-    bullet_items = [
-        ("입지·상권 핵심:", _sanitize_no_pyeong(diag_lines[0] if diag_lines else report.get("핵심_상권_유형", ""))),
-        ("수요-공급 갭:", _sanitize_no_pyeong(report.get("수요_공급_갭_분석", ""))),
-        ("동선 시너지:", _sanitize_no_pyeong(report.get("업종_동선_시너지_분석", ""))),
-        (
-            "현장·신소장 총평:",
-            _sanitize_no_pyeong(
-                f"{field_memo.strip()} / {report.get('신소장_총평', '')}"
-                if field_memo.strip()
-                else report.get("신소장_총평", "")
-            ),
-        ),
-    ]
-    risk_list = report.get("리스크_체크사항") or []
-    if risk_list:
-        bullet_items.append(("계약 전 체크:", _sanitize_no_pyeong(" / ".join(risk_list[:2]))))
+    summary_rows = _build_concise_summary_rows(
+        report=report,
+        fac_map=fac_map,
+        nearest_station=nearest_station,
+        bus_info=bus_info,
+        res_500=res_500,
+        pop_info=pop_info,
+        region_info=region_info,
+        sorted_stores=sorted_stores,
+        area_ex=area_ex,
+        actual_use=actual_use,
+    )
 
-    # 내용 줄 수에 맞춰 박스 높이를 먼저 계산해 여백 균형 유지
-    max_text_w = content_w - 56
-    wrapped_bullets: list[tuple[str, list[str]]] = []
-    calc_h = 56
-    for b_title, b_body in bullet_items:
-        full_line = f"• {b_title} {b_body}"
-        wrapped = _wrap_text(draw, full_line, f_bullet, max_text_w, max_lines=2)
-        if y + calc_h + len(wrapped) * 26 + 24 > max_box_bottom:
+    f_pill = _load_font(15, bold=True)
+    pill_w = 122
+    pill_h = 28
+    text_x = MARGIN_X + 26 + pill_w + 16
+    max_text_w = (CANVAS_W - MARGIN_X - 24) - text_x
+
+    rendered_rows: list[tuple[str, list[str], int]] = []
+    calc_h = 60
+    for r_lbl, r_body in summary_rows:
+        wrapped = _wrap_text(draw, r_body, f_bullet, max_text_w, max_lines=2)
+        row_block_h = max(pill_h + 6, len(wrapped) * 25 + 6)
+        if y + calc_h + row_block_h + 18 > max_box_bottom:
             break
-        wrapped_bullets.append((b_title, wrapped))
-        calc_h += len(wrapped) * 26 + 10
+        rendered_rows.append((r_lbl, wrapped, row_block_h))
+        calc_h += row_block_h + 10
 
-    box_h = min(max_box_bottom - y, max(190, calc_h + 16))
+    box_h = min(max_box_bottom - y, max(195, calc_h + 14))
 
     _draw_rounded_rect(
         draw,
@@ -518,21 +686,30 @@ def generate_customer_proposal_files(
         fill=COLOR_NAVY,
     )
 
-    draw.text((MARGIN_X + 26, y + 18), "핵심 입지 및 상권 분석 포인트", fill=COLOR_NAVY, font=f_sec)
+    draw.text((MARGIN_X + 26, y + 18), "핵심 입지 및 상권 분석 요약", fill=COLOR_NAVY, font=f_sec)
 
-    by = y + 56
-    for b_title, wrapped in wrapped_bullets:
+    by = y + 60
+    for idx_r, (r_lbl, wrapped, row_block_h) in enumerate(rendered_rows):
+        # 좌측 네이비 톤 배지 라벨
+        pill_x = MARGIN_X + 26
+        pill_bg = "#FEE2E2" if "체크" in r_lbl else "#E6EEF8"
+        pill_fg = "#991B1B" if "체크" in r_lbl else COLOR_NAVY
+        _draw_rounded_rect(
+            draw,
+            (pill_x, by, pill_x + pill_w, by + pill_h),
+            radius=6,
+            fill=pill_bg,
+        )
+        lw = _text_width(draw, r_lbl, f_pill)
+        draw.text((pill_x + (pill_w - lw) / 2, by + 5), r_lbl, fill=pill_fg, font=f_pill)
+
+        # 우측 간결한 개조식 요약 텍스트
         for wi, wl in enumerate(wrapped):
-            if wi == 0:
-                prefix = f"• {b_title} "
-                pw = _text_width(draw, prefix, f_bullet_b)
-                draw.text((MARGIN_X + 26, by), prefix, fill=COLOR_NAVY, font=f_bullet_b)
-                rest = wl[len(prefix) :] if wl.startswith(prefix) else wl
-                draw.text((MARGIN_X + 26 + pw, by), rest, fill=COLOR_TEXT, font=f_bullet)
-            else:
-                draw.text((MARGIN_X + 42, by), wl, fill=COLOR_TEXT, font=f_bullet)
-            by += 26
-        by += 10
+            draw.text((text_x, by + 3 + wi * 25), wl, fill=COLOR_TEXT, font=f_bullet)
+
+        by += row_block_h + 10
+        if idx_r < len(rendered_rows) - 1:
+            draw.line((MARGIN_X + 26, by - 6, CANVAS_W - MARGIN_X - 24, by - 6), fill=COLOR_DIVIDER, width=1)
 
     # -------------------------------------------------------------------------
     # 7. 푸터 (유의사항 + 작성일)

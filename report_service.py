@@ -81,6 +81,23 @@ class CommercialReportResult(BaseModel):
         default_factory=list,
         description="추천 업종 TOP 3를 당근부동산 본문용으로 각 42자 이내 1줄로 압축한 목록 3개",
     )
+    현장_핵심_포인트: str = Field(
+        default="",
+        description="입력된 현장 메모/매물 대장에서 내부 관리번호(#...), 구분선(===), 연락처를 제거하고 고객에게 공개 가능한 핵심 물리적·운영 강점만 1줄(55자 이내)로 정제한 요약",
+    )
+    제안서용_핵심요약_5줄: list[str] = Field(
+        default_factory=list,
+        description=(
+            "1장 고객제안서 하단 박스용 개조식(명사형 종결) 핵심 요약 4~5줄. "
+            "반드시 '라벨: 핵심 수치 및 결론' 형식으로 각 줄 공백 포함 55~68자 이내 1줄 완결 작성. "
+            "서술형('~입니다', '~습니다') 금지, 내부 관리번호/구분선(===) 포함 금지. "
+            "예: ['교통·입지: 서부터미널(230m)·사상역(368m)·버스 10개소 인접 초역세권', "
+            "'배후·수요: 1~2인 가구(세대당 1.61명)·500m 오피스텔 1,139호 밀집', "
+            "'동선 시너지: 주간(병원 21·학원 10) + 야간(환승·배후) 1·2차 연계 수요', "
+            "'추천 전략: 전용 36.48㎡ 소형 효율 극대화 — 특화 요리주점·1인 외식 적합', "
+            "'계약 전 체크: 대장↔계약면적 실측 확인 및 상대보호구역 금지업종 제외']"
+        ),
+    )
 
 
 # -----------------------------------------------------------------------------
@@ -124,7 +141,7 @@ def _trim_sentence(text: str, max_len: int) -> str:
 def sanitize_report_dict(report: dict[str, Any]) -> dict[str, Any]:
     """리포트 딕셔너리 전체 문자열에서 비법정 단위('평')를 제거/정규화합니다."""
     sanitized = dict(report)
-    for k in ("핵심_상권_유형", "블로그_도입부_요약", "수요_공급_갭_분석", "업종_동선_시너지_분석", "신소장_총평"):
+    for k in ("핵심_상권_유형", "블로그_도입부_요약", "수요_공급_갭_분석", "업종_동선_시너지_분석", "신소장_총평", "현장_핵심_포인트"):
         sanitized[k] = _sanitize_no_pyeong(sanitized.get(k, ""))
 
     for lk in (
@@ -134,6 +151,7 @@ def sanitize_report_dict(report: dict[str, Any]) -> dict[str, Any]:
         "블로그_후보_제목_3개",
         "당근_후보_제목_3개",
         "당근용_추천업종_한줄요약",
+        "제안서용_핵심요약_5줄",
     ):
         sanitized[lk] = [_sanitize_no_pyeong(item) for item in sanitized.get(lk, [])]
 
@@ -236,7 +254,8 @@ def generate_stage3_ai_report(
         "4. 입지·상권 데이터 생략 금지: 반경 300m/500m/1,000m 실제 업종 점포 수, 6종 집객시설, 반경 500m 실측 주거 배후 세대수, "
         "반경 300m/500m 버스정류장 수, 행정동 주민등록 인구·세대 통계를 구체적 수치로 인용해 분석하세요.\n"
         "5. 서류 불일치 경고가 있거나 반경 200m 이내 학교가 감지된 경우, 리스크_체크사항과 인허가_적합성에 명확히 반영하세요.\n"
-        "6. 사무소 주소·등록번호·전화번호 블록은 템플릿에서 별도 삽입하므로 본문 항목 안에 넣지 마세요."
+        "6. 사무소 주소·등록번호·전화번호 블록 및 내부 관리번호(#부상임...), 구분선(===)은 고객용 원고와 제안서에 절대 노출하지 마세요.\n"
+        "7. 제안서용_핵심요약_5줄은 반드시 긴 서술형('~입니다/~습니다') 대신 한눈에 읽히는 짧은 개조식('라벨: 핵심 수치 → 결론', 각 줄 65자 이내)으로 작성하세요."
     )
 
     prompt = (
@@ -583,9 +602,12 @@ def build_naver_ad_text(
         )
     lines.append("")
 
-    if field_memo.strip():
+    public_memo = (report.get("현장_핵심_포인트") or "").strip()
+    if not public_memo and field_memo.strip() and "===" not in field_memo and "등록 대장" not in field_memo:
+        public_memo = _trim_sentence(field_memo, 120)
+    if public_memo:
         lines.append("[4. 현장 특징 및 점주 확인 사항]")
-        lines.append(f"- {field_memo.strip()}")
+        lines.append(f"- {public_memo}")
         lines.append("")
 
     if cross_check_warnings or report.get("리스크_체크사항"):
@@ -666,7 +688,10 @@ def build_daangn_ad_text(
 
     daangn_top3 = [x.strip() for x in (report.get("당근용_추천업종_한줄요약") or []) if x.strip()]
     diag_lines = report.get("입지_상권_진단_3줄") or []
-    memo_clean = _trim_sentence(field_memo, 80) if field_memo.strip() else ""
+    public_memo = (report.get("현장_핵심_포인트") or "").strip()
+    if not public_memo and field_memo.strip() and "===" not in field_memo and "등록 대장" not in field_memo:
+        public_memo = _trim_sentence(field_memo, 75)
+    memo_clean = _trim_sentence(public_memo, 75) if public_memo else ""
     hook_line = _trim_sentence(report.get("블로그_도입부_요약") or report.get("핵심_상권_유형", ""), 70)
 
     def _assemble_body(reason_limit: int, comment_limit: int, include_diag: bool) -> str:
