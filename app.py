@@ -395,8 +395,17 @@ def build_cross_check_warnings(
     return warnings
 
 
+def _needs_pdf_vision(extracted_text: str) -> bool:
+    """pypdf 텍스트가 비어 있거나 스캔·인코딩 깨짐 PDF(한글 25자 미만)인지 판별합니다."""
+    text = (extracted_text or "").strip()
+    if len(text) < 150:
+        return True
+    hangul_count = len(re.findall(r"[가-힣]", text))
+    return hangul_count < 25
+
+
 # -----------------------------------------------------------------------------
-# 4. Gemini 1단계 구조화 추출 호출
+# 4. Gemini 1단계 구조화 추출 호출 (텍스트 + 스캔 PDF 멀티모달 자동 지원)
 # -----------------------------------------------------------------------------
 def extract_structured_data_with_gemini(
     api_key: str,
@@ -404,15 +413,21 @@ def extract_structured_data_with_gemini(
     building_pdf_text: str,
     land_pdf_text: Optional[str],
     field_memo: str,
+    building_pdf_bytes: Optional[bytes] = None,
+    land_pdf_bytes: Optional[bytes] = None,
 ) -> DocumentExtractionResult:
-    """Gemini와 Pydantic 스키마를 사용해 서류 및 텍스트 메모에서 구조화 데이터를 추출합니다."""
+    """Gemini와 Pydantic 스키마를 사용해 서류(스캔 PDF 직접 인식 포함) 및 텍스트 메모에서 구조화 데이터를 추출합니다."""
     client = genai.Client(api_key=api_key)
     has_html = bool((html_text or "").strip())
+    use_bld_vision = bool(building_pdf_bytes) and _needs_pdf_vision(building_pdf_text)
+    use_land_vision = bool(land_pdf_bytes) and _needs_pdf_vision(land_pdf_text or "")
 
     system_instruction = (
         "당신은 대한민국 상업용 부동산(상가) 전문 공인중개사 보조 AI입니다. "
-        "제공된 (선택) 중개대상물정보 HTML/TXT 본문, 건축물대장 PDF 본문, (선택) 토지이용계획확인서 PDF 본문, "
-        "그리고 하단 텍스트 입력창(매물 조건·현장 메모·점주 인터뷰)에서 사실에 근거한 정확한 정보만 JSON 스키마에 맞춰 추출하세요.\n"
+        "제공된 (선택) 중개대상물정보 HTML/TXT 본문, 건축물대장 PDF(본문 또는 첨부 PDF 원본 이미지), "
+        "(선택) 토지이용계획확인서 PDF, 그리고 하단 텍스트 입력창(매물 조건·현장 메모·점주 인터뷰)에서 "
+        "사실에 근거한 정확한 정보만 JSON 스키마에 맞춰 추출하세요.\n"
+        "- 첨부된 PDF 문서가 있는 경우 표 안의 글자(지번주소, 도로명주소, 19자리 고유번호 PNU, 주용도·층별용도, 사용승인일, 주구조)를 꼼꼼히 판독해 building_ledger에 빠짐없이 채우세요.\n"
         "- 문서나 텍스트에 없는 정보는 추측하지 말고 '미기재'로 표기하세요.\n"
         "- 중개대상물정보 HTML이 미첨부된 경우, [4. 현장 메모 및 매물 조건 텍스트]와 [2. 건축물대장 PDF]에서 "
         "소재지, 전용면적(㎡), 계약면적(㎡), 해당층/총층, 보증금, 월세, 관리비, 권리금, 주차대수, 건축물용도, 사용승인일을 "
@@ -430,24 +445,43 @@ def extract_structured_data_with_gemini(
         if has_html
         else "(미첨부 — 아래 [4. 현장 메모 및 매물 조건 텍스트]와 [2. 건축물대장 PDF]에서 매물 조건·임대정보를 추출해 html_info에 채워 넣으세요. cross_check 불일치 항목은 모두 false로 반환하세요.)"
     )
-    land_section = (
-        land_pdf_text
-        if land_pdf_text
-        else "(미첨부 — land_use_plan 필드는 반드시 null로 반환하세요.)"
+    building_section = (
+        "(이미지·스캔 기반 PDF이므로 함께 첨부된 건축물대장 PDF 파일 원본을 직접 시각 판독하여 building_ledger 전 항목을 추출하세요.)"
+        if use_bld_vision
+        else building_pdf_text
     )
+    if use_land_vision:
+        land_section = "(이미지·스캔 기반 PDF이므로 함께 첨부된 토지이용계획확인서 PDF 파일 원본을 직접 시각 판독하여 land_use_plan을 추출하세요.)"
+    elif land_pdf_text:
+        land_section = land_pdf_text
+    else:
+        land_section = "(미첨부 — land_use_plan 필드는 반드시 null로 반환하세요.)"
     memo_section = field_memo.strip() if field_memo.strip() else "(입력 없음)"
 
     prompt = (
-        "아래 상가 서류 원문 및 매물 조건 텍스트를 분석하여 지정된 JSON 스키마로 추출하고 교차 검증 결과를 작성해 주세요.\n\n"
+        "아래 상가 서류 원문(및 첨부 PDF 원본)과 매물 조건 텍스트를 분석하여 지정된 JSON 스키마로 추출하고 교차 검증 결과를 작성해 주세요.\n\n"
         "==================== [1. 중개대상물정보 HTML/TXT 원문] ====================\n"
         f"{html_section}\n\n"
         "==================== [2. 건축물대장 PDF 원문] ====================\n"
-        f"{building_pdf_text}\n\n"
+        f"{building_section}\n\n"
         "==================== [3. 토지이용계획확인서 PDF 원문] ====================\n"
         f"{land_section}\n\n"
         "==================== [4. 현장 메모 · 매물 조건 · 점주 인터뷰 텍스트] ====================\n"
         f"{memo_section}\n"
     )
+
+    contents_payload: Any = prompt
+    if use_bld_vision or use_land_vision:
+        parts: list[Any] = [prompt]
+        if use_bld_vision and building_pdf_bytes:
+            parts.append(
+                types.Part.from_bytes(data=building_pdf_bytes, mime_type="application/pdf")
+            )
+        if use_land_vision and land_pdf_bytes:
+            parts.append(
+                types.Part.from_bytes(data=land_pdf_bytes, mime_type="application/pdf")
+            )
+        contents_payload = parts
 
     response = None
     last_error: Optional[Exception] = None
@@ -455,7 +489,7 @@ def extract_structured_data_with_gemini(
         try:
             response = client.models.generate_content(
                 model=model_name,
-                contents=prompt,
+                contents=contents_payload,
                 config=types.GenerateContentConfig(
                     system_instruction=system_instruction,
                     temperature=0.0,
@@ -471,7 +505,7 @@ def extract_structured_data_with_gemini(
                 try:
                     response = client.models.generate_content(
                         model=model_name,
-                        contents=prompt,
+                        contents=contents_payload,
                         config=types.GenerateContentConfig(
                             system_instruction=system_instruction,
                             temperature=0.0,
@@ -1459,6 +1493,8 @@ if run_integrated:
                     building_pdf_text=raw_now["building_pdf_text"],
                     land_pdf_text=raw_now["land_pdf_text"] if raw_now["has_land_pdf"] else None,
                     field_memo=raw_now["field_memo"],
+                    building_pdf_bytes=building_pdf_file.getvalue(),
+                    land_pdf_bytes=land_pdf_file.getvalue() if land_pdf_file is not None else None,
                 )
                 warnings = build_cross_check_warnings(
                     result, has_html_file=raw_now.get("has_html_file", False)
@@ -1486,6 +1522,24 @@ if run_integrated:
                 _data_go_kr_key=get_secret("DATA_GO_KR_API_KEY", ""),
                 _vworld_api_key=get_secret("VWORLD_API_KEY", ""),
             )
+
+            # 스캔 PDF 등으로 건축물대장 항목이 '미기재'로 남은 경우 카카오 좌표 + 건축HUB 표제부 API로 자동 보완
+            geo_res = (stage2_res or {}).get("geocode") or {}
+            bld_auto_info = ((stage2_res or {}).get("building_info_auto") or {}).get("info") or {}
+            backfill_pairs = [
+                ("지번주소", [bld_auto_info.get("지번주소"), geo_res.get("jibun_address"), html_info_dict.get("소재지")]),
+                ("도로명주소", [bld_auto_info.get("도로명주소"), geo_res.get("road_address")]),
+                ("고유번호_PNU", [bld_auto_info.get("고유번호_PNU"), geo_res.get("derived_pnu")]),
+                ("실제_건축물용도", [bld_auto_info.get("실제_건축물용도"), html_info_dict.get("표기된_건축물용도")]),
+                ("사용승인일", [bld_auto_info.get("사용승인일"), html_info_dict.get("사용승인일")]),
+                ("주구조", [bld_auto_info.get("주구조")]),
+            ]
+            for fld, cands in backfill_pairs:
+                if is_missing_value(str(ledger_info.get(fld) or "")):
+                    for cand in cands:
+                        if cand and not is_missing_value(str(cand)):
+                            ledger_info[fld] = str(cand).strip()
+                            break
 
             # [Step 4] AI 종합 리포트 + ASDIE 3종 텍스트(블로그/네이버광고/당근광고) 생성
             status_box.write(

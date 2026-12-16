@@ -304,6 +304,16 @@ def _crop_cover_image(photo_bytes: bytes, target_w: int, target_h: int) -> Optio
         return None
 
 
+def _first_valid(*values: Any, default: str = "미기재") -> str:
+    """빈 값이나 '미기재', '-' 등을 제외하고 첫 번째 유효한 문자열을 반환합니다."""
+    invalid = {"", "미기재", "-", "없음", "해당 없음", "null", "N/A", "None"}
+    for val in values:
+        s = str(val or "").strip()
+        if s and s not in invalid:
+            return s
+    return default
+
+
 def generate_customer_proposal_files(
     parsed_result: dict[str, Any],
     stage2_result: Optional[dict[str, Any]],
@@ -317,6 +327,8 @@ def generate_customer_proposal_files(
     land_pdf = parsed_result.get("land_use_plan")
     land_auto = (stage2_result or {}).get("land_use_auto") or {}
     effective_land = land_pdf if land_pdf else (land_auto.get("land_use_plan") or {})
+    geocode = (stage2_result or {}).get("geocode") or {}
+    bld_auto = ((stage2_result or {}).get("building_info_auto") or {}).get("info") or {}
 
     facilities_rows = ((stage2_result or {}).get("facilities") or {}).get("rows") or []
     stores_info = (stage2_result or {}).get("commercial_stores") or {}
@@ -329,29 +341,63 @@ def generate_customer_proposal_files(
     anchor_info = backdrop.get("anchor_brands") or {}
     region_info = backdrop.get("region") or {}
 
-    # 핵심 텍스트 정규화 ('평' 단위 완전 배제)
+    # 핵심 텍스트 정규화 ('평' 단위 배제 · '미기재' 시 카카오 좌표/건축HUB/매물 텍스트 자동 폴백)
     title_addr = _sanitize_no_pyeong(
-        ledger.get("지번주소")
-        if ledger.get("지번주소") not in ("", "미기재", None)
-        else (ledger.get("도로명주소") or html_info.get("소재지") or "상가 매물")
+        _first_valid(
+            ledger.get("지번주소"),
+            bld_auto.get("지번주소"),
+            geocode.get("jibun_address"),
+            ledger.get("도로명주소"),
+            bld_auto.get("도로명주소"),
+            geocode.get("road_address"),
+            geocode.get("matched_address"),
+            html_info.get("소재지"),
+            default="상가 매물",
+        )
     )
-    road_addr = _sanitize_no_pyeong(ledger.get("도로명주소") or "-")
-    area_ex = _sanitize_no_pyeong(html_info.get("전용면적") or "미기재")
-    area_ct = _sanitize_no_pyeong(html_info.get("계약면적") or "미기재")
-    floor_str = _sanitize_no_pyeong(html_info.get("해당층_총층") or "미기재")
-    deposit_str = _sanitize_no_pyeong(html_info.get("보증금") or "문의")
-    rent_str = _sanitize_no_pyeong(html_info.get("월세") or "문의")
-    maint_str = _sanitize_no_pyeong(html_info.get("관리비") or "미기재")
-    key_money_str = _sanitize_no_pyeong(html_info.get("권리금") or "미기재")
-    parking_str = _sanitize_no_pyeong(html_info.get("주차대수") or "미기재")
+    road_addr = _sanitize_no_pyeong(
+        _first_valid(
+            ledger.get("도로명주소"),
+            bld_auto.get("도로명주소"),
+            geocode.get("road_address"),
+            ledger.get("지번주소"),
+            geocode.get("jibun_address"),
+            html_info.get("소재지"),
+            default="-",
+        )
+    )
+    area_ex = _sanitize_no_pyeong(_first_valid(html_info.get("전용면적"), default="미기재"))
+    area_ct = _sanitize_no_pyeong(_first_valid(html_info.get("계약면적"), default="미기재"))
+    floor_str = _sanitize_no_pyeong(_first_valid(html_info.get("해당층_총층"), default="미기재"))
+    deposit_str = _sanitize_no_pyeong(_first_valid(html_info.get("보증금"), default="문의"))
+    rent_str = _sanitize_no_pyeong(_first_valid(html_info.get("월세"), default="문의"))
+    maint_str = _sanitize_no_pyeong(_first_valid(html_info.get("관리비"), default="미기재"))
+    key_money_str = _sanitize_no_pyeong(_first_valid(html_info.get("권리금"), default="미기재"))
+    parking_str = _sanitize_no_pyeong(_first_valid(html_info.get("주차대수"), default="미기재"))
     actual_use = _sanitize_no_pyeong(
-        ledger.get("실제_건축물용도") or html_info.get("표기된_건축물용도") or "미기재"
+        _first_valid(
+            ledger.get("실제_건축물용도"),
+            bld_auto.get("실제_건축물용도"),
+            html_info.get("표기된_건축물용도"),
+            default="미기재",
+        )
     )
     approval_date = _sanitize_no_pyeong(
-        ledger.get("사용승인일") or html_info.get("사용승인일") or "미기재"
+        _first_valid(
+            ledger.get("사용승인일"),
+            bld_auto.get("사용승인일"),
+            html_info.get("사용승인일"),
+            default="미기재",
+        )
     )
-    structure = _sanitize_no_pyeong(ledger.get("주구조") or "미기재")
-    zoning = _sanitize_no_pyeong(effective_land.get("용도지역") or "확인 필요")
+    structure = _sanitize_no_pyeong(
+        _first_valid(
+            ledger.get("주구조"),
+            bld_auto.get("주구조"),
+            default="미기재",
+        )
+    )
+    zoning = _sanitize_no_pyeong(_first_valid(effective_land.get("용도지역"), default="확인 필요"))
     district_unit = _sanitize_no_pyeong(effective_land.get("지구단위계획구역_여부") or "해당 없음")
 
     # 캔버스 초기화

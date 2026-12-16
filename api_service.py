@@ -191,6 +191,15 @@ def geocode_address_kakao(
                 doc = docs[0]
                 addr_obj = doc.get("address") or {}
                 road_obj = doc.get("road_address") or {}
+                b_code = str(addr_obj.get("b_code") or "").strip()
+                main_no = re.sub(r"\D", "", str(addr_obj.get("main_address_no") or ""))
+                sub_no = re.sub(r"\D", "", str(addr_obj.get("sub_address_no") or ""))
+                mtn_flag = "2" if str(addr_obj.get("mountain_yn") or "").upper() == "Y" else "1"
+                derived_pnu = (
+                    f"{b_code}{mtn_flag}{main_no.zfill(4)}{sub_no.zfill(4)}"
+                    if len(b_code) == 10 and main_no
+                    else ""
+                )
                 return {
                     "success": True,
                     "x": float(doc["x"]),
@@ -198,7 +207,8 @@ def geocode_address_kakao(
                     "matched_address": doc.get("address_name", query),
                     "road_address": road_obj.get("address_name", ""),
                     "jibun_address": addr_obj.get("address_name", ""),
-                    "b_code": addr_obj.get("b_code", ""),
+                    "b_code": b_code,
+                    "derived_pnu": derived_pnu,
                     "query_used": query,
                     "error": None,
                 }
@@ -1951,6 +1961,84 @@ def fetch_admin_dong_age_population(
         }
 
 
+def fetch_building_ledger_summary_by_pnu(
+    data_go_kr_key: str,
+    raw_pnu: str,
+) -> dict[str, Any]:
+    """건축HUB 표제부 API(getBrTitleInfo)로 지번·도로명주소, 실제 건축물 용도, 사용승인일, 주구조를 보조 조회합니다."""
+    decoded_key = decode_data_go_kr_key(data_go_kr_key)
+    digits = re.sub(r"\D", "", raw_pnu or "")
+    if not decoded_key or len(digits) != 19:
+        return {"success": False, "info": None}
+
+    query_pnu = (
+        f"{digits[:10]}1{digits[11:]}"
+        if digits[10] == "3"
+        else digits
+    )
+    sigungu_cd = query_pnu[:5]
+    bjdong_cd = query_pnu[5:10]
+    plat_gb_cd = "0" if query_pnu[10] == "1" else ("1" if query_pnu[10] == "2" else "0")
+    bun = query_pnu[11:15]
+    ji = query_pnu[15:19]
+
+    try:
+        resp = requests.get(
+            BLD_TITLE_URL,
+            params={
+                "serviceKey": decoded_key,
+                "sigunguCd": sigungu_cd,
+                "bjdongCd": bjdong_cd,
+                "platGbCd": plat_gb_cd,
+                "bun": bun,
+                "ji": ji,
+                "numOfRows": "10",
+                "pageNo": "1",
+                "_type": "json",
+            },
+            timeout=DEFAULT_TIMEOUT,
+        )
+        if not resp.ok:
+            return {"success": False, "info": None}
+        data = resp.json()
+        items_wrapper = ((data.get("response") or {}).get("body") or {}).get("items") or {}
+        items = items_wrapper.get("item") if isinstance(items_wrapper, dict) else items_wrapper
+        if isinstance(items, dict):
+            items = [items]
+        if not items:
+            return {"success": False, "info": None}
+
+        # 연면적이 가장 큰 대표 동(주건축물) 우선 선택
+        items.sort(key=lambda x: float(x.get("totArea") or 0), reverse=True)
+        it = items[0]
+        main_purps = str(it.get("mainPurpsCdNm") or "").strip()
+        etc_purps = str(it.get("etcPurps") or "").strip()
+        if main_purps and etc_purps and etc_purps != main_purps:
+            use_str = f"{main_purps} ({etc_purps})"
+        else:
+            use_str = main_purps or etc_purps
+
+        raw_apr = re.sub(r"\D", "", str(it.get("useAprDay") or ""))
+        if len(raw_apr) == 8:
+            apr_str = f"{raw_apr[:4]}-{raw_apr[4:6]}-{raw_apr[6:8]}"
+        else:
+            apr_str = str(it.get("useAprDay") or "").strip()
+
+        return {
+            "success": True,
+            "info": {
+                "지번주소": str(it.get("platPlc") or "").strip(),
+                "도로명주소": str(it.get("newPlatPlc") or "").strip(),
+                "고유번호_PNU": query_pnu,
+                "실제_건축물용도": use_str,
+                "사용승인일": apr_str,
+                "주구조": str(it.get("strctCdNm") or "").strip(),
+            },
+        }
+    except Exception:
+        return {"success": False, "info": None}
+
+
 # -----------------------------------------------------------------------------
 # 5. 2단계 + 4단계 전체 파이프라인 통합 오케스트레이터
 # -----------------------------------------------------------------------------
@@ -1997,12 +2085,19 @@ def run_stage2_external_analysis(
         "anchor_brands": {"success": False, "count_300m": 0, "count_500m": 0, "rows": [], "summary": ""},
     }
 
-    # 2) 좌표 확보 시 2·4단계 API + 앵커 브랜드 + 연령별 인구 + PNU 토지이용까지 전부 동시 병렬 실행
+    # 2) 좌표 확보 시 2·4단계 API + 앵커 브랜드 + 연령별 인구 + PNU 토지이용 + 건축HUB 표제부까지 동시 병렬 실행
     land_use_auto: Optional[dict[str, Any]] = None
+    building_info_auto: Optional[dict[str, Any]] = None
+    effective_pnu = (
+        pnu_19
+        if len(re.sub(r"\D", "", pnu_19 or "")) == 19
+        else str(geocode.get("derived_pnu") or "")
+    )
+
     if geocode["success"] and geocode["x"] is not None and geocode["y"] is not None:
         x_val = float(geocode["x"])
         y_val = float(geocode["y"])
-        with ThreadPoolExecutor(max_workers=8) as executor:
+        with ThreadPoolExecutor(max_workers=9) as executor:
             fut_fac = executor.submit(
                 fetch_kakao_key_facilities, kakao_api_key, x_val, y_val, (300, 500)
             )
@@ -2039,11 +2134,20 @@ def run_stage2_external_analysis(
                 y_val,
                 500,
             )
+            fut_bld_auto = (
+                executor.submit(
+                    fetch_building_ledger_summary_by_pnu,
+                    data_go_kr_key,
+                    effective_pnu,
+                )
+                if effective_pnu
+                else None
+            )
             fut_land = (
                 executor.submit(
                     fetch_land_use_by_pnu,
                     data_go_kr_key,
-                    pnu_19,
+                    effective_pnu,
                     None,
                     vworld_api_key,
                 )
@@ -2066,6 +2170,8 @@ def run_stage2_external_analysis(
             anchor_brands = fut_anchor.result()
             population = fut_pop.result()
             age_population = fut_age_pop.result()
+            if fut_bld_auto is not None:
+                building_info_auto = fut_bld_auto.result()
             if fut_land is not None:
                 land_use_auto = fut_land.result()
 
@@ -2105,5 +2211,6 @@ def run_stage2_external_analysis(
         "facilities": facilities,
         "commercial_stores": commercial_stores,
         "land_use_auto": land_use_auto,
+        "building_info_auto": building_info_auto,
         "precision_backdrop": precision_backdrop,
     }

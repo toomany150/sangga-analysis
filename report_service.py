@@ -336,12 +336,40 @@ def generate_stage3_ai_report(
 # -----------------------------------------------------------------------------
 # 공통 데이터 추출 헬퍼 (중복 제거용)
 # -----------------------------------------------------------------------------
+def _first_valid(*values: Any, default: str = "미기재") -> str:
+    invalid = {"", "미기재", "-", "없음", "해당 없음", "null", "N/A", "None"}
+    for val in values:
+        s = str(val or "").strip()
+        if s and s not in invalid:
+            return s
+    return default
+
+
 def _extract_common_context(
     parsed_result: dict[str, Any],
     stage2_result: Optional[dict[str, Any]],
 ) -> dict[str, Any]:
     html_info = parsed_result.get("html_info") or {}
-    ledger = parsed_result.get("building_ledger") or {}
+    raw_ledger = parsed_result.get("building_ledger") or {}
+    geocode = (stage2_result or {}).get("geocode") or {}
+    bld_auto = ((stage2_result or {}).get("building_info_auto") or {}).get("info") or {}
+
+    ledger = {
+        **raw_ledger,
+        "지번주소": _first_valid(
+            raw_ledger.get("지번주소"), bld_auto.get("지번주소"), geocode.get("jibun_address"), html_info.get("소재지")
+        ),
+        "도로명주소": _first_valid(
+            raw_ledger.get("도로명주소"), bld_auto.get("도로명주소"), geocode.get("road_address"), raw_ledger.get("지번주소"), html_info.get("소재지")
+        ),
+        "실제_건축물용도": _first_valid(
+            raw_ledger.get("실제_건축물용도"), bld_auto.get("실제_건축물용도"), html_info.get("표기된_건축물용도")
+        ),
+        "사용승인일": _first_valid(
+            raw_ledger.get("사용승인일"), bld_auto.get("사용승인일"), html_info.get("사용승인일")
+        ),
+        "주구조": _first_valid(raw_ledger.get("주구조"), bld_auto.get("주구조")),
+    }
     land_pdf = parsed_result.get("land_use_plan")
     land_auto = (stage2_result or {}).get("land_use_auto") or {}
     effective_land = land_pdf if land_pdf else (land_auto.get("land_use_plan") or {})
@@ -357,15 +385,16 @@ def _extract_common_context(
     anchor_info = backdrop.get("anchor_brands") or {}
     region_info = backdrop.get("region") or {}
 
-    dong_only = (
-        f"{region_info.get('sido', '')} {region_info.get('sigungu', '')} {region_info.get('dong', '')}".strip()
-        or ledger.get("지번주소")
-        or html_info.get("소재지", "미기재")
+    dong_only = _first_valid(
+        f"{region_info.get('sido', '')} {region_info.get('sigungu', '')} {region_info.get('dong', '')}".strip(),
+        ledger.get("지번주소"),
+        html_info.get("소재지"),
     )
-    full_addr = (
-        ledger.get("도로명주소")
-        if ledger.get("도로명주소") not in ("", "미기재", None)
-        else (ledger.get("지번주소") or html_info.get("소재지", "미기재"))
+    full_addr = _first_valid(
+        ledger.get("도로명주소"),
+        ledger.get("지번주소"),
+        geocode.get("matched_address"),
+        html_info.get("소재지"),
     )
 
     return {
