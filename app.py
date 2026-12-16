@@ -247,6 +247,37 @@ class CrossCheckAssessment(BaseModel):
     )
 
 
+class InternalBrokerageInfo(BaseModel):
+    임대인_이름: str = Field(
+        default="없음",
+        description="임대인(매도인·소유자·집주인) 이름. 문서/메모에 없으면 '없음'",
+    )
+    임대인_연락처: str = Field(
+        default="없음",
+        description="임대인(매도인·소유자) 전화번호·휴대폰 번호. 없으면 '없음'",
+    )
+    임대인_통신사: str = Field(
+        default="없음",
+        description="임대인 연락처 통신사 (SKT, KT, LGU+, 알뜰폰 등). 없으면 '없음'",
+    )
+    임차인_이름: str = Field(
+        default="없음",
+        description="임차인(세입자·현재 점주) 이름. 없으면 '없음'",
+    )
+    임차인_연락처: str = Field(
+        default="없음",
+        description="임차인(세입자·현재 점주) 전화번호·휴대폰 번호. 없으면 '없음'",
+    )
+    물건_비밀번호: str = Field(
+        default="없음",
+        description="현관·공동현관·출입문·도어락·호실·열쇠함 등 물건 비밀번호 및 출입 방법. 없으면 '없음'",
+    )
+    상담_내용: str = Field(
+        default="없음",
+        description="임대인·임차인·점주와의 상담 내용, 통화 기록, 협의 조건, 내부 참고 메모 원문 요약. 없으면 '없음'",
+    )
+
+
 class DocumentExtractionResult(BaseModel):
     html_info: HtmlListingInfo
     building_ledger: BuildingLedgerInfo
@@ -255,6 +286,10 @@ class DocumentExtractionResult(BaseModel):
         description="토지이용계획확인서가 첨부된 경우에만 채우고, 미첨부 시 null",
     )
     cross_check: CrossCheckAssessment
+    internal_info: InternalBrokerageInfo = Field(
+        default_factory=InternalBrokerageInfo,
+        description="사무소 내부 전용 정보(임대인·임차인·비밀번호·상담내용)",
+    )
 
 
 # -----------------------------------------------------------------------------
@@ -462,7 +497,10 @@ def extract_structured_data_with_gemini(
         "- 토지이용계획확인서가 미첨부된 경우 land_use_plan은 반드시 null로 반환하세요.\n"
         "- cross_check는 중개대상물정보 HTML이 첨부된 경우에만 HTML의 '표기된_건축물용도' 및 '사용승인일'을 "
         "건축물대장의 실제 내용과 대조해 실질적 불일치가 있으면 true와 사유를 작성하세요. "
-        "HTML이 미첨부된 경우 불일치 항목은 반드시 false로 반환하세요."
+        "HTML이 미첨부된 경우 불일치 항목은 반드시 false로 반환하세요.\n"
+        "- internal_info에는 [1. 중개대상물정보 HTML/TXT] 또는 [4. 현장 메모 · 매물 조건 · 점주 인터뷰]에 기재된 "
+        "임대인(매도인·소유자) 이름·연락처·통신사, 임차인(세입자·점주) 이름·연락처, 물건 비밀번호(현관·도어락·키박스 등), "
+        "상담 내용(통화·협의·인터뷰·특이사항 기록)을 빠짐없이 정확히 추출해 넣으세요. 없는 항목은 '없음'으로 표기하세요."
     )
 
     html_section = (
@@ -1150,6 +1188,149 @@ def render_outputs_and_proposal(
         )
 
 
+def extract_internal_info_fallback(raw_text: str) -> dict[str, str]:
+    """기존 저장본이나 텍스트 메모에서 임대인·임차인·비밀번호·상담내용을 정규식으로 보조 추출합니다."""
+    out = {
+        "임대인_이름": "없음",
+        "임대인_연락처": "없음",
+        "임대인_통신사": "없음",
+        "임차인_이름": "없음",
+        "임차인_연락처": "없음",
+        "물건_비밀번호": "없음",
+        "상담_내용": "없음",
+    }
+    text = (raw_text or "").strip()
+    if not text:
+        return out
+
+    phone_pat = re.compile(r"01[016789][-\s.]?\d{3,4}[-\s.]?\d{4}|0\d{1,2}[-\s.]?\d{3,4}[-\s.]?\d{4}")
+    telecom_pat = re.compile(r"(SKT|SK|KT|LGU\+|LG\s*U\+|LG|알뜰폰|유플러스)", re.IGNORECASE)
+
+    consult_lines: list[str] = []
+    in_consult_block = False
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if any(k in line for k in ("상담내용", "상담 내용", "상담기록", "상담 기록", "통화내용", "통화 내용", "점주 인터뷰", "협의내용")):
+            in_consult_block = True
+            after = re.split(r"[:：]", line, maxsplit=1)
+            if len(after) > 1 and after[1].strip():
+                consult_lines.append(after[1].strip())
+            continue
+
+        if in_consult_block:
+            if line.startswith("===") or line.startswith("【") or line.startswith("["):
+                in_consult_block = False
+            else:
+                consult_lines.append(line)
+                continue
+
+        if any(k in line for k in ("임대인", "매도인", "소유자", "집주인")):
+            ph = phone_pat.search(line)
+            if ph and out["임대인_연락처"] == "없음":
+                out["임대인_연락처"] = ph.group(0)
+            tc = telecom_pat.search(line)
+            if tc and out["임대인_통신사"] == "없음":
+                out["임대인_통신사"] = tc.group(1).upper()
+            nm_m = re.search(r"(?:임대인|매도인|소유자|집주인)[^가-힣]*?(?:이름|성명)?\s*[:：]?\s*([가-힣]{2,4})", line)
+            if nm_m and out["임대인_이름"] == "없음" and nm_m.group(1) not in ("정보", "연락처", "통신사", "미기재"):
+                out["임대인_이름"] = nm_m.group(1)
+
+        if any(k in line for k in ("임차인", "세입자", "점주")):
+            ph = phone_pat.search(line)
+            if ph and out["임차인_연락처"] == "없음":
+                out["임차인_연락처"] = ph.group(0)
+            nm_m = re.search(r"(?:임차인|세입자|점주)[^가-힣]*?(?:이름|성명)?\s*[:：]?\s*([가-힣]{2,4})", line)
+            if nm_m and out["임차인_이름"] == "없음" and nm_m.group(1) not in ("정보", "연락처", "인터뷰", "미기재"):
+                out["임차인_이름"] = nm_m.group(1)
+
+        if any(k in line for k in ("비밀번호", "비번", "도어락", "현관문", "공동현관", "출입문", "키박스", "열쇠")):
+            if out["물건_비밀번호"] == "없음":
+                val = re.sub(r"^[•·\-\s]*", "", line)
+                out["물건_비밀번호"] = val
+
+    if consult_lines:
+        out["상담_내용"] = "\n".join(consult_lines)
+    return out
+
+
+def render_internal_brokerage_card(
+    parsed_result: Optional[dict[str, Any]],
+    field_memo: str = "",
+) -> None:
+    """분석 화면 맨 하단에 사무소 내부 전용 정보(임대인·임차인·비밀번호·상담내용)를 표시합니다."""
+    ai_info = (parsed_result or {}).get("internal_info") or {}
+    fb_info = extract_internal_info_fallback(field_memo)
+
+    def _pick(key: str) -> str:
+        for src in (ai_info, fb_info):
+            v = str(src.get(key) or "").strip()
+            if v and not is_missing_value(v):
+                return v
+        return ""
+
+    landlord_name = _pick("임대인_이름")
+    landlord_phone = _pick("임대인_연락처")
+    landlord_tel = _pick("임대인_통신사")
+    tenant_name = _pick("임차인_이름")
+    tenant_phone = _pick("임차인_연락처")
+    door_pw = _pick("물건_비밀번호")
+    consult = _pick("상담_내용")
+
+    has_any = any((landlord_name, landlord_phone, landlord_tel, tenant_name, tenant_phone, door_pw, consult))
+    if not has_any:
+        return
+
+    st.divider()
+    with st.container(border=True):
+        h_c1, h_c2 = st.columns([2.2, 1.2], vertical_alignment="center")
+        with h_c1:
+            st.subheader("🔒 내부 중개 전용 정보 (임대인·임차인·비밀번호·상담내용)")
+        with h_c2:
+            st.badge("사무소 내부 전용 · 블로그/광고/고객제안서 자동 제외", color="red")
+
+        info_rows: list[tuple[str, str]] = []
+        landlord_bits = [
+            x
+            for x in (
+                f"성명: {landlord_name}" if landlord_name else "",
+                f"연락처: {landlord_phone}" if landlord_phone else "",
+                f"통신사: {landlord_tel}" if landlord_tel else "",
+            )
+            if x
+        ]
+        if landlord_bits:
+            info_rows.append(("임대인(매도인) 정보", "  |  ".join(landlord_bits)))
+
+        tenant_bits = [
+            x
+            for x in (
+                f"성명: {tenant_name}" if tenant_name else "",
+                f"연락처: {tenant_phone}" if tenant_phone else "",
+            )
+            if x
+        ]
+        if tenant_bits:
+            info_rows.append(("임차인(점주) 정보", "  |  ".join(tenant_bits)))
+
+        if door_pw:
+            info_rows.append(("물건 비밀번호 / 출입", door_pw))
+
+        if info_rows:
+            st.dataframe(
+                pd.DataFrame(info_rows, columns=["구분", "내부 확인 정보"]),
+                hide_index=True,
+                width="stretch",
+                alt="내부 중개 전용 임대인·임차인·비밀번호 표",
+            )
+
+        if consult:
+            st.markdown("**📝 상담 내용 및 내부 참고 메모**")
+            st.info(consult)
+
+
 def render_raw_text_preview(raw_data: dict[str, Any], expanded: bool = False) -> None:
     """정제된 서류 원문 텍스트 미리보기를 표시합니다."""
     with st.expander("📄 추출된 서류 원문 텍스트 미리보기", expanded=expanded):
@@ -1426,6 +1607,7 @@ if active_mode == "residential":
         extract_structured_data_with_gemini=extract_structured_data_with_gemini,
         is_missing_value=is_missing_value,
         build_all_outputs_zip=_build_all_outputs_zip,
+        render_internal_brokerage_card=render_internal_brokerage_card,
         gemini_model_name=GEMINI_MODEL_NAME,
     )
     st.stop()
@@ -1753,3 +1935,8 @@ elif status == "success" and parsed_result and raw_data:
 
     if raw_data.get("building_pdf_text") or raw_data.get("html_text"):
         render_raw_text_preview(raw_data, expanded=False)
+
+    render_internal_brokerage_card(
+        parsed_result=parsed_result,
+        field_memo=raw_data.get("field_memo", ""),
+    )

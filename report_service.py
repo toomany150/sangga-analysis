@@ -273,7 +273,8 @@ def generate_stage3_ai_report(
         "4. 입지·상권 데이터 생략 금지: 반경 300m/500m/1,000m 업종 점포 수, 6종 집객시설, 검증된 앵커 브랜드(스타벅스·올리브영·다이소 등), "
         "반경 500m 실측 주거 배후 세대수, 버스정류장 수, 행정동 총인구 및 주력 연령층(20~30대/40~50대/60대+ 비중)을 구체적 수치로 인용해 분석하세요.\n"
         "5. 서류 불일치 경고가 있거나 반경 200m 이내 학교가 감지된 경우, 리스크_체크사항과 인허가_적합성에 명확히 반영하세요.\n"
-        "6. 사무소 주소·등록번호·전화번호 블록 및 내부 관리번호(#부상임...), 구분선(===)은 고객용 원고와 제안서에 절대 노출하지 마세요.\n"
+        "6. 사무소 주소·등록번호·전화번호 블록, 내부 관리번호(#부상임...), 구분선(===), "
+        "그리고 임대인·임차인의 이름·전화번호·통신사·출입 비밀번호·내부 상담 기록은 고객용 원고와 제안서에 절대 노출하지 마세요.\n"
         "7. 제안서용_핵심요약_5줄은 반드시 긴 서술형('~입니다/~습니다') 대신 한눈에 읽히는 짧은 개조식('라벨: 핵심 수치 → 결론', 각 줄 65자 이내)으로 작성하세요."
     )
 
@@ -559,9 +560,10 @@ def build_naver_blog_text(
         lines.append(f"- **필수 시설 체크포인트:** {b.get('필수_시설_체크포인트', '')}")
         lines.append("")
 
-    if field_memo.strip():
-        lines.append("### 현장 메모 및 점주 인터뷰 포인트")
-        lines.append(field_memo.strip())
+    public_blog_memo = (report.get("현장_핵심_포인트") or "").strip()
+    if public_blog_memo and not re.search(r"01[016789][-\s.]?\d{3,4}[-\s.]?\d{4}|비밀번호|비번", public_blog_memo):
+        lines.append("### 현장 특징 및 운영 포인트")
+        lines.append(public_blog_memo)
         lines.append("")
 
     if cross_check_warnings or report.get("리스크_체크사항"):
@@ -682,7 +684,15 @@ def build_naver_ad_text(
     lines.append("")
 
     public_memo = (report.get("현장_핵심_포인트") or "").strip()
-    if not public_memo and field_memo.strip() and "===" not in field_memo and "등록 대장" not in field_memo:
+    if public_memo and re.search(r"01[016789][-\s.]?\d{3,4}[-\s.]?\d{4}|비밀번호|비번", public_memo):
+        public_memo = ""
+    if (
+        not public_memo
+        and field_memo.strip()
+        and "===" not in field_memo
+        and "등록 대장" not in field_memo
+        and not re.search(r"01[016789][-\s.]?\d{3,4}[-\s.]?\d{4}|비밀번호|비번|임대인|임차인", field_memo)
+    ):
         public_memo = _trim_sentence(field_memo, 120)
     if public_memo:
         lines.append("[4. 현장 특징 및 점주 확인 사항]")
@@ -772,7 +782,15 @@ def build_daangn_ad_text(
     daangn_top3 = [x.strip() for x in (report.get("당근용_추천업종_한줄요약") or []) if x.strip()]
     diag_lines = report.get("입지_상권_진단_3줄") or []
     public_memo = (report.get("현장_핵심_포인트") or "").strip()
-    if not public_memo and field_memo.strip() and "===" not in field_memo and "등록 대장" not in field_memo:
+    if public_memo and re.search(r"01[016789][-\s.]?\d{3,4}[-\s.]?\d{4}|비밀번호|비번", public_memo):
+        public_memo = ""
+    if (
+        not public_memo
+        and field_memo.strip()
+        and "===" not in field_memo
+        and "등록 대장" not in field_memo
+        and not re.search(r"01[016789][-\s.]?\d{3,4}[-\s.]?\d{4}|비밀번호|비번|임대인|임차인", field_memo)
+    ):
         public_memo = _trim_sentence(field_memo, 75)
     memo_clean = _trim_sentence(public_memo, 75) if public_memo else ""
     hook_line = _trim_sentence(report.get("블로그_도입부_요약") or report.get("핵심_상권_유형", ""), 70)

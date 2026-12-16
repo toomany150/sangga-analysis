@@ -118,7 +118,8 @@ def render_residential_mode(
     extract_structured_data_with_gemini: Callable[..., Any],
     is_missing_value: Callable[[str], bool],
     build_all_outputs_zip: Callable[[str, str, str, bytes, bytes], bytes],
-    gemini_model_name: str,
+    render_internal_brokerage_card: Optional[Callable[[Optional[dict[str, Any]], str], None]] = None,
+    gemini_model_name: str = "gemini-3.5-flash",
 ) -> None:
     """🏠 참좋은주거분석 전체 UI와 실행 파이프라인을 렌더링합니다."""
     init_residential_session_state()
@@ -755,3 +756,6 @@ def render_residential_mode(
                 key="res_dl_pdf",
             )
         st.image(jpg_bytes, caption="카톡 전송용 1장 주거 고객제안서 (A4 미리보기)", width="stretch")
+
+    if render_internal_brokerage_card is not None:
+        render_internal_brokerage_card(parsed, memo_saved)
