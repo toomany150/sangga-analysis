@@ -42,6 +42,7 @@ RTMS_ENDPOINTS: dict[tuple[str, str], list[str]] = {
         "https://apis.data.go.kr/1613000/RTMSDataSvcOffiRent/getRTMSDataSvcOffiRent",
     ],
     ("빌라(연립·다세대)", "매매"): [
+        "https://apis.data.go.kr/1613000/RTMSDataSvcRHTrade2/getRTMSDataSvcRHTrade2",
         "https://apis.data.go.kr/1613000/RTMSDataSvcRHTrade/getRTMSDataSvcRHTrade",
     ],
     ("빌라(연립·다세대)", "전월세"): [
