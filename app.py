@@ -4,6 +4,7 @@ import hmac
 import io
 import os
 import re
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -677,7 +678,6 @@ def render_core_kpi_and_data_panel(
                     [
                         ("용도지역", land_pdf.get("용도지역", "미기재")),
                         ("용도지구", land_pdf.get("용도지구", "미기재")),
-                        ("지구단위계획구역 여부", land_pdf.get("지구단위계획구역_여부", "미기재")),
                         ("행위제한 핵심 사항", land_pdf.get("행위제한_핵심사항", "미기재")),
                     ]
                 )
@@ -692,7 +692,6 @@ def render_core_kpi_and_data_panel(
                         ("조회 PNU (19자리)", land_auto.get("query_pnu", pnu_value)),
                         ("용도지역", ap.get("용도지역", "미기재")),
                         ("용도지구", ap.get("용도지구", "미기재")),
-                        ("지구단위계획구역 여부", ap.get("지구단위계획구역_여부", "미기재")),
                         ("행위제한 핵심 사항", ap.get("행위제한_핵심사항", "미기재")),
                     ]
                 )
@@ -820,6 +819,24 @@ def render_core_kpi_and_data_panel(
                 )
 
 
+def _build_all_outputs_zip(
+    blog_text: str,
+    naver_ad_text: str,
+    daangn_text: str,
+    jpg_bytes: bytes,
+    pdf_bytes: bytes,
+) -> bytes:
+    """네이버블로그/네이버광고/당근광고/고객제안서(JPG·PDF) 개별 파일을 한 번에 내려받을 ZIP 바이트를 생성합니다."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("네이버블로그.txt", blog_text.encode("utf-8"))
+        zf.writestr("네이버광고.txt", naver_ad_text.encode("utf-8"))
+        zf.writestr("당근광고.txt", daangn_text.encode("utf-8"))
+        zf.writestr("고객제안서.jpg", jpg_bytes)
+        zf.writestr("고객제안서.pdf", pdf_bytes)
+    return buf.getvalue()
+
+
 def render_outputs_and_proposal(
     parsed_result: dict[str, Any],
     cross_check_warnings: list[dict[str, str]],
@@ -838,19 +855,45 @@ def render_outputs_and_proposal(
     supabase_key: str,
     site_checklist: Optional[dict[str, Any]] = None,
 ) -> None:
-    """ASDIE 3종 텍스트(네이버블로그/네이버광고/당근광고) + 카톡용 1장 고객제안서(JPG/PDF) + 저장 버튼을 표시합니다."""
+    """ASDIE 3종 텍스트(네이버블로그/네이버광고/당근광고) + 카톡용 1장 고객제안서(JPG/PDF) + 일괄 다운로드·저장 버튼을 표시합니다."""
     st.divider()
 
-    ledger = parsed_result.get("building_ledger") or {}
-    loc_slug = _safe_filename_slug(
-        ledger.get("지번주소") or (parsed_result.get("html_info") or {}).get("소재지", "")
-    )
-    today_str = datetime.now().strftime("%Y%m%d")
+    # 저장본 호환 및 일괄 다운로드용 출력물 사전 준비
+    jpg_bytes = b""
+    pdf_bytes = b""
+    zip_bytes = b""
+    if report:
+        if not blog_text:
+            blog_text = build_naver_blog_text(
+                parsed_result, cross_check_warnings, stage2_result, report, field_memo
+            )
+        if not naver_ad_text:
+            naver_ad_text = build_naver_ad_text(
+                parsed_result, cross_check_warnings, stage2_result, report, field_memo
+            )
+        if not daangn_text:
+            daangn_text, daangn_body_len = build_daangn_ad_text(
+                parsed_result, stage2_result, report, field_memo
+            )
+        jpg_bytes, pdf_bytes = generate_customer_proposal_files(
+            parsed_result=parsed_result,
+            stage2_result=stage2_result,
+            report=report,
+            field_memo=field_memo,
+            photo_bytes=st.session_state.get("proposal_photo_bytes"),
+        )
+        zip_bytes = _build_all_outputs_zip(
+            blog_text=blog_text,
+            naver_ad_text=naver_ad_text,
+            daangn_text=daangn_text,
+            jpg_bytes=jpg_bytes,
+            pdf_bytes=pdf_bytes,
+        )
 
-    # 상단 액션 바: 제목 + 저장 + 통합 TXT 다운로드 + AI 재생성
-    act_c1, act_c2, act_c3, act_c4 = st.columns([2.4, 1.0, 1.2, 1.0])
+    # 상단 액션 바: 제목 + 저장 + 전체 개별파일 일괄 다운로드(ZIP) + AI 재생성
+    act_c1, act_c2, act_c3, act_c4 = st.columns([2.1, 1.0, 1.5, 1.0])
     with act_c1:
-        st.subheader("📦 최종 출력물 (ASDIE 3종 텍스트 · 카톡 1장 제안서)")
+        st.subheader("📦 최종 출력물 (ASDIE 3종 · 고객제안서)")
     with act_c2:
         if st.button("💾 분석 결과 저장", type="primary", width="stretch", key="save_record_btn"):
             if not report:
@@ -885,14 +928,15 @@ def render_outputs_and_proposal(
                     st.session_state["storage_notice"] = f"✅ `{title}` 저장 완료 ({where})"
                     st.rerun()
     with act_c3:
-        if report:
-            combined_txt = build_combined_asdie_text(blog_text, naver_ad_text, daangn_text)
+        if report and zip_bytes:
             st.download_button(
-                label="📦 3종 통합 (.txt)",
-                data=combined_txt.encode("utf-8"),
-                file_name=f"ASDIE_통합_{loc_slug}_{today_str}.txt",
-                mime="text/plain",
+                label="📦 전체 파일 일괄 다운로드 (.zip)",
+                data=zip_bytes,
+                file_name="상권분석_전체출력물.zip",
+                mime="application/zip",
+                type="primary",
                 width="stretch",
+                help="네이버블로그.txt · 네이버광고.txt · 당근광고.txt · 고객제안서.jpg · 고객제안서.pdf 5개 개별 파일을 한 번에 다운로드합니다.",
             )
     with act_c4:
         if st.button("🔄 AI 원고 재생성", width="stretch", key="regen_stage3_btn"):
@@ -940,27 +984,13 @@ def render_outputs_and_proposal(
         st.info("AI 리포트가 아직 생성되지 않았습니다. 상단의 'AI 원고 재생성' 버튼을 눌러주세요.")
         return
 
-    # 저장본 호환: 텍스트가 비어 있으면 즉시 재조립
-    if not blog_text:
-        blog_text = build_naver_blog_text(
-            parsed_result, cross_check_warnings, stage2_result, report, field_memo
-        )
-    if not naver_ad_text:
-        naver_ad_text = build_naver_ad_text(
-            parsed_result, cross_check_warnings, stage2_result, report, field_memo
-        )
-    if not daangn_text:
-        daangn_text, daangn_body_len = build_daangn_ad_text(
-            parsed_result, stage2_result, report, field_memo
-        )
-
-    # 4개 깔끔한 탭 (순서 고정: 네이버블로그용 / 네이버광고용 / 당근광고용 / 카톡 1장 제안서)
+    # 4개 깔끔한 탭 (순서 고정: 네이버블로그 / 네이버광고 / 당근광고 / 고객제안서)
     tab_blog, tab_naver_ad, tab_daangn, tab_proposal = st.tabs(
         [
-            "1. 📝 네이버블로그용 (.txt)",
-            "2. 🏢 네이버광고용 (.txt)",
-            "3. 🥕 당근광고용 (.txt · 900자)",
-            "4. 🖼️ 카톡용 1장 고객제안서 (JPG / PDF)",
+            "1. 📝 네이버블로그 (.txt)",
+            "2. 🏢 네이버광고 (.txt)",
+            "3. 🥕 당근광고 (.txt · 900자)",
+            "4. 🖼️ 고객제안서 (JPG / PDF)",
         ]
     )
 
@@ -969,9 +999,9 @@ def render_outputs_and_proposal(
             "ASDIE 네이버 블로그 작업용 원고입니다. (입지·상권·4단계 배후 데이터 및 추천 업종 TOP 3 전체 포함, 지도·하단 사무소 카드 제외)"
         )
         st.download_button(
-            label="💾 네이버블로그용 다운로드 (.txt)",
+            label="💾 네이버블로그.txt 다운로드",
             data=blog_text.encode("utf-8"),
-            file_name=f"1_네이버블로그용_{loc_slug}_{today_str}.txt",
+            file_name="네이버블로그.txt",
             mime="text/plain",
             type="primary",
             width="stretch",
@@ -983,9 +1013,9 @@ def render_outputs_and_proposal(
             "ASDIE 네이버부동산 광고 작성용 팩트 중심 원고입니다. (중복·과장·지도·하단 사무소 카드 제외)"
         )
         st.download_button(
-            label="💾 네이버광고용 다운로드 (.txt)",
+            label="💾 네이버광고.txt 다운로드",
             data=naver_ad_text.encode("utf-8"),
-            file_name=f"2_네이버광고용_{loc_slug}_{today_str}.txt",
+            file_name="네이버광고.txt",
             mime="text/plain",
             type="primary",
             width="stretch",
@@ -999,9 +1029,9 @@ def render_outputs_and_proposal(
         )
         st.caption("ASDIE 당근부동산 광고용 원고입니다. 후보 제목 3개 + 900자 내외 핵심 본문이 포함됩니다.")
         st.download_button(
-            label="💾 당근광고용 다운로드 (.txt)",
+            label="💾 당근광고.txt 다운로드",
             data=daangn_text.encode("utf-8"),
-            file_name=f"3_당근광고용_{loc_slug}_{today_str}.txt",
+            file_name="당근광고.txt",
             mime="text/plain",
             type="primary",
             width="stretch",
@@ -1011,7 +1041,7 @@ def render_outputs_and_proposal(
     with tab_proposal:
         st.caption(
             "고객에게 카카오톡으로 바로 전송할 수 있는 1장(A4) 상가 입지·상권 고객제안서입니다. "
-            "대표 사진을 올리면 좌측 상단에 깔끔하게 자동 배치됩니다."
+            "대표 사진을 올리면 좌측 상단에 깔끔하게 자동 배치되며 상단 일괄 다운로드에도 자동 반영됩니다."
         )
         extra_photo = st.file_uploader(
             "대표 외관/내부 사진 변경 또는 추가 (선택 · .jpg / .png)",
@@ -1019,31 +1049,26 @@ def render_outputs_and_proposal(
             key=f"proposal_photo_override_{st.session_state['uploader_reset_nonce']}",
         )
         if extra_photo is not None:
-            st.session_state["proposal_photo_bytes"] = extra_photo.getvalue()
-
-        jpg_bytes, pdf_bytes = generate_customer_proposal_files(
-            parsed_result=parsed_result,
-            stage2_result=stage2_result,
-            report=report,
-            field_memo=field_memo,
-            photo_bytes=st.session_state.get("proposal_photo_bytes"),
-        )
+            new_photo_bytes = extra_photo.getvalue()
+            if st.session_state.get("proposal_photo_bytes") != new_photo_bytes:
+                st.session_state["proposal_photo_bytes"] = new_photo_bytes
+                st.rerun()
 
         dl_c1, dl_c2 = st.columns(2)
         with dl_c1:
             st.download_button(
-                label="🖼️ 고객제안서 JPG 다운로드 (카톡 전송용)",
+                label="🖼️ 고객제안서.jpg 다운로드 (카톡 전송용)",
                 data=jpg_bytes,
-                file_name=f"고객제안서_{loc_slug}_{today_str}.jpg",
+                file_name="고객제안서.jpg",
                 mime="image/jpeg",
                 type="primary",
                 width="stretch",
             )
         with dl_c2:
             st.download_button(
-                label="📄 고객제안서 PDF 다운로드 (A4 1장)",
+                label="📄 고객제안서.pdf 다운로드 (A4 1장)",
                 data=pdf_bytes,
-                file_name=f"고객제안서_{loc_slug}_{today_str}.pdf",
+                file_name="고객제안서.pdf",
                 mime="application/pdf",
                 width="stretch",
             )

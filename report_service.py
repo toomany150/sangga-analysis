@@ -429,9 +429,7 @@ def build_naver_blog_text(
     )
     lines.append(f"| 권리금 | {h.get('권리금', '미기재')} |")
     lines.append(f"| 건축물 실제 용도 | {l.get('실제_건축물용도', h.get('표기된_건축물용도', '미기재'))} |")
-    lines.append(
-        f"| 용도지역 / 지구단위 | {land.get('용도지역', '확인 필요')} / {land.get('지구단위계획구역_여부', '해당 없음')} |"
-    )
+    lines.append(f"| 용도지역 | {land.get('용도지역', '확인 필요')} |")
     lines.append(f"| 주차 가능 여부 | {h.get('주차대수', '미기재')} |")
     lines.append(f"| 핵심 추천 업종 TOP 3 | {top3_names or '하단 상세 분석 참고'} |")
     lines.append("")
@@ -722,7 +720,11 @@ def build_daangn_ad_text(
             backdrop_bits.append(f"반경 500m 주거 {res_500['complex_count']}개 단지")
     if pop_info.get("success") and pop_info.get("stats"):
         ps = pop_info["stats"]
-        backdrop_bits.append(f"{dong_label or ps.get('행정동명', '행정동')} 인구 {int(ps.get('총_인구수', 0)):,}명")
+        age_pop = ctx.get("age_pop_info") or {}
+        age_txt = f" ({age_pop['summary']})" if (age_pop.get("success") and age_pop.get("summary")) else ""
+        backdrop_bits.append(f"{dong_label or ps.get('행정동명', '행정동')} 인구 {int(ps.get('총_인구수', 0)):,}명{age_txt}")
+    anchor = ctx.get("anchor_info") or {}
+    anchor_line = anchor.get("summary", "") if anchor.get("success") else ""
 
     top_stores = sorted(ctx["store_rows"], key=lambda r: int(r.get("반경 300m", 0)), reverse=True)[:4]
     store_brief = ", ".join(
@@ -765,6 +767,8 @@ def build_daangn_ad_text(
             body.append(f"• 교통·집객: {', '.join(transit_bits)}")
         if backdrop_bits:
             body.append(f"• 배후 수요: {', '.join(backdrop_bits)}")
+        if anchor_line:
+            body.append(f"• 앵커 상권: {anchor_line}")
         if store_brief:
             body.append(f"• 반경 300m 상권: {store_brief} 등 밀집")
         if include_diag and diag_lines:

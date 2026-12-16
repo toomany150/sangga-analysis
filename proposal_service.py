@@ -503,7 +503,7 @@ def generate_customer_proposal_files(
     overview_rows = [
         ("도로명 주소", road_addr),
         ("실제 건축물 용도", actual_use),
-        ("용도지역 / 지구단위", f"{zoning} / {district_unit}"),
+        ("용도지역", zoning),
         ("전용 / 계약면적", f"전용 {area_ex} / 계약 {area_ct}"),
         ("해당층 / 주차대수", f"{floor_str} / 주차 {parking_str}"),
         ("사용승인일 / 주구조", f"{approval_date} / {structure}"),
