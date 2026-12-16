@@ -9,7 +9,14 @@ from google.genai import types
 from pydantic import BaseModel, Field
 
 GEMINI_MODEL_NAME = "gemini-3.5-flash"
-GEMINI_FALLBACK_MODELS = ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-flash-latest")
+GEMINI_FALLBACK_MODELS = (
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-flash-latest",
+    "gemini-flash-lite-latest",
+)
 
 
 # -----------------------------------------------------------------------------
@@ -311,7 +318,7 @@ def generate_stage3_ai_report(
                     last_error = exc2
                     continue
             last_error = exc
-            if "404" in err_s or "NOT_FOUND" in err_s or "503" in err_s:
+            if any(k in err_s for k in ("404", "NOT_FOUND", "503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED")):
                 continue
             raise
 

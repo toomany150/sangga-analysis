@@ -50,8 +50,22 @@ st.set_page_config(
 )
 
 GEMINI_MODEL_NAME = "gemini-3.5-flash"
-GEMINI_EXTRACT_MODELS = ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-flash-latest")
-GEMINI_FALLBACK_MODELS = ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-flash-latest")
+GEMINI_EXTRACT_MODELS = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3-flash-preview",
+    "gemini-flash-lite-latest",
+    "gemini-flash-latest",
+)
+GEMINI_FALLBACK_MODELS = (
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-flash-latest",
+    "gemini-flash-lite-latest",
+)
 
 
 @st.cache_data(ttl=3600, max_entries=64, show_spinner=False)
@@ -518,7 +532,7 @@ def extract_structured_data_with_gemini(
                     last_error = exc2
                     continue
             last_error = exc
-            if "404" in err_s or "NOT_FOUND" in err_s or "503" in err_s:
+            if any(k in err_s for k in ("404", "NOT_FOUND", "503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED")):
                 continue
             raise
 
@@ -1011,8 +1025,19 @@ def render_outputs_and_proposal(
         st.success(st.session_state["storage_notice"])
 
     if stage3_error:
-        st.error(f"3단계 AI 원고 생성 중 오류가 발생했습니다: {stage3_error}")
-        return
+        if "429" in stage3_error or "RESOURCE_EXHAUSTED" in stage3_error:
+            friendly_err = (
+                "⚠️ 현재 Gemini 무료 API 일일 호출 한도(429)가 모두 소진되었습니다. "
+                "잠시 후 다시 시도하시거나 Google AI Studio 결제(종량제) 연결 시 제한 없이 사용하실 수 있습니다."
+            )
+        else:
+            friendly_err = f"3단계 AI 원고 생성 중 오류가 발생했습니다: {stage3_error}"
+
+        if report:
+            st.warning(f"{friendly_err} (기존 저장된 원고와 최신 디자인 고객제안서는 아래에서 그대로 이용하실 수 있습니다.)")
+        else:
+            st.error(friendly_err)
+            return
 
     if not report:
         st.info("AI 리포트가 아직 생성되지 않았습니다. 상단의 'AI 원고 재생성' 버튼을 눌러주세요.")
