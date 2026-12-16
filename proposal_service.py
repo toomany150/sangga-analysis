@@ -211,10 +211,10 @@ def _build_concise_summary_rows(
             if ":" in clean_line and clean_line.index(":") <= 14:
                 lbl, body = clean_line.split(":", 1)
                 lbl = lbl.strip()
-                body = _to_nominal_summary(body.strip(), max_chars=74)
+                body = _to_nominal_summary(body.strip(), max_chars=125)
             else:
                 lbl = default_labels[idx] if idx < len(default_labels) else "핵심 포인트"
-                body = _to_nominal_summary(clean_line, max_chars=74)
+                body = _to_nominal_summary(clean_line, max_chars=125)
             if body:
                 parsed_rows.append((lbl, body))
         if parsed_rows:
@@ -413,11 +413,11 @@ def generate_customer_proposal_files(
     y += 20
 
     # -------------------------------------------------------------------------
-    # 2. 4개 핵심 KPI 요약 카드 (참조 이미지와 동일한 4열 구성)
+    # 2. 4개 핵심 KPI 요약 카드 (참조 이미지와 동일한 4열 구성 · 2줄 보조문구 지원)
     # -------------------------------------------------------------------------
     card_gap = 16
     card_w = (content_w - card_gap * 3) // 4
-    card_h = 122
+    card_h = 136
 
     # 교통·인구 요약값 추출
     fac_map = {str(r.get("집객시설", "")): r for r in facilities_rows}
@@ -462,7 +462,7 @@ def generate_customer_proposal_files(
         ("전용면적 / 층수", area_ex, f"{floor_str} · 계약 {area_ct}"),
         ("관리비 / 권리금", maint_str, f"권리금: {key_money_str}"),
         ("반경 500m 배후 주거", res_main, res_sub),
-        ("행정동 인구 / 교통", pop_main, pop_sub),
+        ("행정동 인구 / 연령", pop_main, pop_sub),
     ]
 
     for idx, (k_lbl, k_val, k_sub) in enumerate(kpi_cards):
@@ -479,37 +479,25 @@ def generate_customer_proposal_files(
         vf = f_kpi_val
         if _text_width(draw, k_val, vf) > card_w - 30:
             vf = _load_font(21, bold=True)
+        if _text_width(draw, k_val, vf) > card_w - 30:
+            vf = _load_font(18, bold=True)
         val_line = _wrap_text(draw, k_val, vf, card_w - 30, max_lines=1)[0]
-        draw.text((cx + 16, y + 44), val_line, fill=COLOR_NAVY, font=vf)
-        sub_line = _wrap_text(draw, k_sub, f_kpi_sub, card_w - 30, max_lines=1)[0]
-        draw.text((cx + 16, y + 86), sub_line, fill=COLOR_MUTED, font=f_kpi_sub)
+        draw.text((cx + 16, y + 43), val_line, fill=COLOR_NAVY, font=vf)
+        sub_lines = _wrap_text(draw, k_sub, f_kpi_sub, card_w - 30, max_lines=2)
+        for si, sl in enumerate(sub_lines):
+            draw.text((cx + 16, y + 83 + si * 21), sl, fill=COLOR_MUTED, font=f_kpi_sub)
 
-    y += card_h + 24
+    y += card_h + 26
 
     # -------------------------------------------------------------------------
-    # 3. 중단 좌/우 분할: (선택) 대표 사진 + 물건 기본 개요 표
+    # 3. 중단 좌/우 분할: (선택) 대표 사진 + 물건 기본 개요 표 (줄바꿈 지원 · 잘림 방지)
     # -------------------------------------------------------------------------
-    photo_img = _crop_cover_image(photo_bytes, 300, 236) if photo_bytes else None
+    photo_img = _crop_cover_image(photo_bytes, 300, 248) if photo_bytes else None
     table_x = MARGIN_X + 324 if photo_img is not None else MARGIN_X
     table_w = content_w - 324 if photo_img is not None else content_w
 
-    if photo_img is not None:
-        # 사진 카드 테두리 + 캡션
-        _draw_rounded_rect(
-            draw,
-            (MARGIN_X, y, MARGIN_X + 306, y + 278),
-            radius=8,
-            fill=COLOR_CARD_BG,
-            outline=COLOR_BORDER,
-            width=1,
-        )
-        canvas.paste(photo_img, (MARGIN_X + 3, y + 3))
-        cap = "매물 대표 외관/내부"
-        cw = _text_width(draw, cap, f_kpi_sub)
-        draw.text((MARGIN_X + (306 - cw) / 2, y + 247), cap, fill=COLOR_MUTED, font=f_kpi_sub)
-
     draw.text((table_x, y), "물건 기본 개요", fill=COLOR_NAVY, font=f_sec)
-    ty = y + 32
+    ty = y + 34
     draw.line((table_x, ty, table_x + table_w, ty), fill=COLOR_NAVY, width=2)
 
     overview_rows = [
@@ -521,27 +509,49 @@ def generate_customer_proposal_files(
         ("사용승인일 / 주구조", f"{approval_date} / {structure}"),
     ]
     lbl_col_w = 195
-    row_h = 41
-    for r_idx, (r_lbl, r_val) in enumerate(overview_rows):
-        ry1 = ty + r_idx * row_h
-        ry2 = ry1 + row_h
+    cur_ty = ty
+    for r_lbl, r_val in overview_rows:
+        val_lines = _wrap_text(draw, r_val, f_td, table_w - lbl_col_w - 22, max_lines=2)
+        rh = 44 if len(val_lines) == 1 else 62
+        ry1 = cur_ty
+        ry2 = ry1 + rh
         draw.rectangle((table_x, ry1, table_x + lbl_col_w, ry2), fill=COLOR_CARD_BG)
         draw.rectangle((table_x + lbl_col_w, ry1, table_x + table_w, ry2), fill=COLOR_BG)
         draw.line((table_x, ry2, table_x + table_w, ry2), fill=COLOR_DIVIDER, width=1)
-        draw.text((table_x + 12, ry1 + 11), r_lbl, fill=COLOR_TEXT, font=f_td_b)
-        val_fit = _wrap_text(draw, r_val, f_td, table_w - lbl_col_w - 20, max_lines=1)[0]
-        draw.text((table_x + lbl_col_w + 12, ry1 + 11), val_fit, fill=COLOR_TEXT, font=f_td)
+        lbl_top = ry1 + (rh - 20) // 2
+        draw.text((table_x + 12, lbl_top), r_lbl, fill=COLOR_TEXT, font=f_td_b)
+        val_top = ry1 + 12 if len(val_lines) == 1 else ry1 + 9
+        for vi, vl in enumerate(val_lines):
+            draw.text((table_x + lbl_col_w + 12, val_top + vi * 22), vl, fill=COLOR_TEXT, font=f_td)
+        cur_ty = ry2
 
-    y = max(y + 286 if photo_img is not None else ty, ty + len(overview_rows) * row_h) + 22
+    if photo_img is not None:
+        photo_card_h = max(292, cur_ty - y)
+        photo_fit = _crop_cover_image(photo_bytes, 300, photo_card_h - 38) if photo_bytes else photo_img
+        _draw_rounded_rect(
+            draw,
+            (MARGIN_X, y, MARGIN_X + 306, y + photo_card_h),
+            radius=8,
+            fill=COLOR_CARD_BG,
+            outline=COLOR_BORDER,
+            width=1,
+        )
+        if photo_fit is not None:
+            canvas.paste(photo_fit, (MARGIN_X + 3, y + 3))
+        cap = "매물 대표 외관/내부"
+        cw = _text_width(draw, cap, f_kpi_sub)
+        draw.text((MARGIN_X + (306 - cw) / 2, y + photo_card_h - 28), cap, fill=COLOR_MUTED, font=f_kpi_sub)
+
+    y = max(y + 296 if photo_img is not None else cur_ty, cur_ty) + 26
 
     # -------------------------------------------------------------------------
-    # 4. 상권·입지 핵심 데이터 표 (반경 300m·500m·1,000m 업종 분포 + 집객시설)
+    # 4. 상권·입지 핵심 데이터 표 (반경 300m·500m·1,000m 업종 분포 + 집객·교통·앵커 전체)
     # -------------------------------------------------------------------------
     src_note = stores_info.get("source_label") or "상권 데이터"
     draw.text((MARGIN_X, y), f"상권·입지 핵심 현황 ({src_note})", fill=COLOR_NAVY, font=f_sec)
-    y += 32
+    y += 34
 
-    # 상위 6개 핵심 업종을 좌/우 2단(3행 × 2블록) 컴팩트 표로 깔끔하게 배치해 세로 공간 최적화
+    # 상위 6개 핵심 업종을 좌/우 2단(3행 × 2블록) 컴팩트 표로 배치
     sorted_stores = sorted(
         store_rows,
         key=lambda r: int(r.get("반경 300m", 0)),
@@ -552,15 +562,15 @@ def generate_customer_proposal_files(
 
     half_gap = 16
     half_w = (content_w - half_gap) // 2
-    hdr_h = 38
-    s_row_h = 38
+    hdr_h = 40
+    s_row_h = 40
 
     for block_idx in (0, 1):
         bx = MARGIN_X + block_idx * (half_w + half_gap)
         draw.rectangle((bx, y, bx + half_w, y + hdr_h), fill=COLOR_NAVY)
         cols = [("업종", 10), ("300m", 245), ("500m", 340), ("1,000m", 435)]
         for c_lbl, offset in cols:
-            draw.text((bx + offset, y + 9), c_lbl, fill="#FFFFFF", font=f_th)
+            draw.text((bx + offset, y + 10), c_lbl, fill="#FFFFFF", font=f_th)
 
         slice_rows = sorted_stores[block_idx * 3 : (block_idx + 1) * 3]
         for idx, srow in enumerate(slice_rows):
@@ -570,46 +580,109 @@ def generate_customer_proposal_files(
             draw.rectangle((bx, ry1, bx + half_w, ry2), fill=bg)
             draw.line((bx, ry2, bx + half_w, ry2), fill=COLOR_DIVIDER, width=1)
             cat_short = _wrap_text(draw, str(srow.get("업종", "-")), f_td_b, 225, max_lines=1)[0]
-            draw.text((bx + 10, ry1 + 9), cat_short, fill=COLOR_TEXT, font=f_td_b)
-            draw.text((bx + 245, ry1 + 9), f"{int(srow.get('반경 300m', 0)):,}개", fill=COLOR_TEXT, font=f_td)
-            draw.text((bx + 340, ry1 + 9), f"{int(srow.get('반경 500m', 0)):,}개", fill=COLOR_TEXT, font=f_td)
-            draw.text((bx + 435, ry1 + 9), f"{int(srow.get('반경 1,000m', 0)):,}개", fill=COLOR_TEXT, font=f_td)
+            draw.text((bx + 10, ry1 + 10), cat_short, fill=COLOR_TEXT, font=f_td_b)
+            draw.text((bx + 245, ry1 + 10), f"{int(srow.get('반경 300m', 0)):,}개", fill=COLOR_TEXT, font=f_td)
+            draw.text((bx + 340, ry1 + 10), f"{int(srow.get('반경 500m', 0)):,}개", fill=COLOR_TEXT, font=f_td)
+            draw.text((bx + 435, ry1 + 10), f"{int(srow.get('반경 1,000m', 0)):,}개", fill=COLOR_TEXT, font=f_td)
 
-    y += hdr_h + s_row_h * 3 + 10
+    y += hdr_h + s_row_h * 3 + 12
 
-    # 핵심 집객·교통 시설 1줄 요약 바
-    fac_summary_parts = []
+    # 핵심 집객·교통·앵커·연령대 멀티라인 카드 (잘림 0% — 2~3줄 자동 확장)
+    fac_row_items: list[tuple[str, str]] = []
+
+    traffic_parts: list[str] = []
     if sw8 and (sw8.get("반경 500m", 0) or 0) > 0:
-        fac_summary_parts.append(f"지하철 {nearest_station}")
+        traffic_parts.append(f"지하철 {nearest_station}")
     if bus_info.get("success"):
-        fac_summary_parts.append(f"버스정류장 300m {bus_info.get('count_300m', 0)}개 / 500m {bus_info.get('count_500m', 0)}개")
+        traffic_parts.append(
+            f"버스정류장 300m {bus_info.get('count_300m', 0)}개 / 500m {bus_info.get('count_500m', 0)}개"
+        )
     for code_key, short_lbl in [
         ("병원 (HP8)", "병원"),
         ("학원 (AC5)", "학원"),
-        ("대형마트 (MT1)", "대형마트"),
+        ("학교 (SC4)", "학교"),
         ("편의점 (CS2)", "편의점"),
+        ("대형마트 (MT1)", "대형마트"),
     ]:
         f_item = fac_map.get(code_key)
-        if f_item:
-            fac_summary_parts.append(f"{short_lbl}(300m) {f_item.get('반경 300m', 0)}개")
-    if anchor_info.get("success") and anchor_info.get("brands_300m"):
-        fac_summary_parts.append("앵커 " + "/".join(b.split("(")[0] for b in anchor_info["brands_300m"][:3]))
-    fac_bar_text = "집객·교통·앵커: " + (" · ".join(fac_summary_parts) if fac_summary_parts else "데이터 확인 중")
-    _draw_rounded_rect(draw, (MARGIN_X, y, CANVAS_W - MARGIN_X, y + 36), radius=6, fill=COLOR_CARD_BG, outline=COLOR_DIVIDER)
-    fac_bar_fit = _wrap_text(draw, fac_bar_text, f_kpi_sub, content_w - 24, max_lines=1)[0]
-    draw.text((MARGIN_X + 12, y + 9), fac_bar_fit, fill=COLOR_NAVY, font=f_kpi_sub)
-    y += 52
+        if not f_item:
+            continue
+        cnt300 = int(f_item.get("반경 300m", 0) or 0)
+        cnt500 = int(f_item.get("반경 500m", 0) or 0)
+        if cnt300 > 0:
+            traffic_parts.append(f"{short_lbl} {cnt300}개(300m)")
+        elif cnt500 > 0:
+            traffic_parts.append(f"{short_lbl} {cnt500}개(500m)")
+    fac_row_items.append(
+        ("교통·집객", " · ".join(traffic_parts) if traffic_parts else "인근 교통·집객 데이터 확인 중")
+    )
+
+    anchor_age_parts: list[str] = []
+    if anchor_info.get("success") and anchor_info.get("brands_500m"):
+        b_list = anchor_info.get("brands_300m") or anchor_info.get("brands_500m") or []
+        b_rad = "300m" if anchor_info.get("brands_300m") else "500m"
+        b_cnt = (
+            int(anchor_info.get("count_300m", 0))
+            if anchor_info.get("brands_300m")
+            else int(anchor_info.get("count_500m", 0))
+        )
+        anchor_age_parts.append(f"앵커({b_rad} {b_cnt}개): {', '.join(b_list[:5])}")
+    if age_pop_info.get("success") and age_pop_info.get("summary"):
+        anchor_age_parts.append(f"연령 비중: {age_pop_info['summary']}")
+    if anchor_age_parts:
+        fac_row_items.append(("앵커·연령", "  |  ".join(anchor_age_parts)))
+
+    f_tag = _load_font(15, bold=True)
+    tag_w = 88
+    tag_h = 24
+    fac_val_x = MARGIN_X + 14 + tag_w + 12
+    fac_val_w = (CANVAS_W - MARGIN_X - 16) - fac_val_x
+
+    fac_wrapped_blocks: list[tuple[str, list[str], int]] = []
+    fac_box_inner_h = 12
+    for tag_lbl, row_text in fac_row_items:
+        w_lines = _wrap_text(draw, row_text, f_kpi_sub, fac_val_w, max_lines=3)
+        blk_h = max(tag_h + 4, len(w_lines) * 22 + 4)
+        fac_wrapped_blocks.append((tag_lbl, w_lines, blk_h))
+        fac_box_inner_h += blk_h + 6
+    fac_box_h = fac_box_inner_h + 4
+
+    _draw_rounded_rect(
+        draw,
+        (MARGIN_X, y, CANVAS_W - MARGIN_X, y + fac_box_h),
+        radius=8,
+        fill=COLOR_CARD_BG,
+        outline=COLOR_BORDER,
+        width=1,
+    )
+    fy = y + 10
+    for f_idx, (tag_lbl, w_lines, blk_h) in enumerate(fac_wrapped_blocks):
+        _draw_rounded_rect(
+            draw,
+            (MARGIN_X + 14, fy, MARGIN_X + 14 + tag_w, fy + tag_h),
+            radius=5,
+            fill="#E6EEF8",
+        )
+        tw = _text_width(draw, tag_lbl, f_tag)
+        draw.text((MARGIN_X + 14 + (tag_w - tw) / 2, fy + 3), tag_lbl, fill=COLOR_NAVY, font=f_tag)
+        for li, wl in enumerate(w_lines):
+            draw.text((fac_val_x, fy + 2 + li * 22), wl, fill=COLOR_TEXT, font=f_kpi_sub)
+        fy += blk_h + 6
+        if f_idx < len(fac_wrapped_blocks) - 1:
+            draw.line((MARGIN_X + 14, fy - 4, CANVAS_W - MARGIN_X - 14, fy - 4), fill=COLOR_DIVIDER, width=1)
+
+    y += fac_box_h + 24
 
     # -------------------------------------------------------------------------
-    # 5. 데이터 기반 추천 업종 TOP 3 표
+    # 5. 데이터 기반 추천 업종 TOP 3 표 (잘림 없이 전체 표시)
     # -------------------------------------------------------------------------
     draw.text((MARGIN_X, y), "데이터 기반 추천 업종 TOP 3", fill=COLOR_NAVY, font=f_sec)
-    y += 32
+    y += 34
 
     draw.rectangle((MARGIN_X, y, CANVAS_W - MARGIN_X, y + hdr_h), fill=COLOR_NAVY)
-    draw.text((MARGIN_X + 16, y + 9), "순위", fill="#FFFFFF", font=f_th)
-    draw.text((MARGIN_X + 95, y + 9), "추천 업종", fill="#FFFFFF", font=f_th)
-    draw.text((MARGIN_X + 370, y + 9), "핵심 추천 사유 및 입지·인허가 적합성", fill="#FFFFFF", font=f_th)
+    draw.text((MARGIN_X + 16, y + 10), "순위", fill="#FFFFFF", font=f_th)
+    draw.text((MARGIN_X + 95, y + 10), "추천 업종", fill="#FFFFFF", font=f_th)
+    draw.text((MARGIN_X + 365, y + 10), "핵심 추천 사유 및 입지·인허가 적합성", fill="#FFFFFF", font=f_th)
     y += hdr_h
 
     top3_list = (report.get("추천_업종_TOP3") or [])[:3]
@@ -617,16 +690,16 @@ def generate_customer_proposal_files(
     for idx, biz in enumerate(top3_list):
         rank_txt = f"TOP {biz.get('순위', idx + 1)}"
         biz_name = _sanitize_no_pyeong(biz.get("업종명", ""))
-        # 1장 제안서는 한눈에 읽히는 개조식 요약 사유 사용
         short_reason = ""
         if idx < len(daangn_short_list) and ":" in str(daangn_short_list[idx]):
-            short_reason = _to_nominal_summary(str(daangn_short_list[idx]).split(":", 1)[1], max_chars=54)
+            short_reason = _to_nominal_summary(str(daangn_short_list[idx]).split(":", 1)[1], max_chars=96)
         if not short_reason:
-            short_reason = _to_nominal_summary(biz.get("추천_사유", ""), max_chars=54)
-        permit_short = _to_nominal_summary(biz.get("인허가_적합성", ""), max_chars=28)
+            short_reason = _to_nominal_summary(biz.get("추천_사유", ""), max_chars=96)
+        permit_raw = biz.get("인허가_적합성") or biz.get("인허가_및_시설_체크포인트") or ""
+        permit_short = _to_nominal_summary(permit_raw, max_chars=48)
         reason_combined = f"{short_reason} ({permit_short})" if permit_short else short_reason
-        name_lines = _wrap_text(draw, biz_name, f_td_b, 255, max_lines=2)
-        reason_lines = _wrap_text(draw, reason_combined, f_td, content_w - 388, max_lines=2)
+        name_lines = _wrap_text(draw, biz_name, f_td_b, 252, max_lines=2)
+        reason_lines = _wrap_text(draw, reason_combined, f_td, content_w - 382, max_lines=3)
         line_cnt = max(len(name_lines), len(reason_lines), 1)
         rh = 24 + line_cnt * 24
 
@@ -638,16 +711,16 @@ def generate_customer_proposal_files(
         for li, nl in enumerate(name_lines):
             draw.text((MARGIN_X + 95, y + 12 + li * 24), nl, fill=COLOR_NAVY, font=f_td_b)
         for li, rl in enumerate(reason_lines):
-            draw.text((MARGIN_X + 370, y + 12 + li * 24), rl, fill=COLOR_TEXT, font=f_td)
+            draw.text((MARGIN_X + 365, y + 12 + li * 24), rl, fill=COLOR_TEXT, font=f_td)
         y += rh
 
-    y += 22
+    y += 24
 
     # -------------------------------------------------------------------------
-    # 6. 하단 핵심 입지·상권 분석 포인트 박스 (배지형 개조식 요약 · 가독성 최적화)
+    # 6. 하단 핵심 입지·상권 분석 요약 박스 (A4 하단까지 균형 배치 · 빈칸 최소화)
     # -------------------------------------------------------------------------
-    footer_y = CANVAS_H - 68
-    max_box_bottom = footer_y - 24
+    footer_y = CANVAS_H - 64
+    max_box_bottom = footer_y - 20
 
     summary_rows = _build_concise_summary_rows(
         report=report,
@@ -662,23 +735,44 @@ def generate_customer_proposal_files(
         actual_use=actual_use,
     )
 
-    f_pill = _load_font(15, bold=True)
-    pill_w = 122
-    pill_h = 28
-    text_x = MARGIN_X + 26 + pill_w + 16
+    f_pill = _load_font(16, bold=True)
+    f_bullet_lg = _load_font(18, bold=False)
+    pill_w = 128
+    pill_h = 30
+    text_x = MARGIN_X + 26 + pill_w + 18
     max_text_w = (CANVAS_W - MARGIN_X - 24) - text_x
 
-    rendered_rows: list[tuple[str, list[str], int]] = []
-    calc_h = 60
-    for r_lbl, r_body in summary_rows:
-        wrapped = _wrap_text(draw, r_body, f_bullet, max_text_w, max_lines=2)
-        row_block_h = max(pill_h + 6, len(wrapped) * 25 + 6)
-        if y + calc_h + row_block_h + 18 > max_box_bottom:
-            break
-        rendered_rows.append((r_lbl, wrapped, row_block_h))
-        calc_h += row_block_h + 10
+    available_box_h = max(180, max_box_bottom - y)
+    header_pad = 64
+    bottom_pad = 18
 
-    box_h = min(max_box_bottom - y, max(195, calc_h + 14))
+    # 여유 공간이 충분하면 max_lines=3(잘림 없음)으로, 좁으면 max_lines=2로 자동 조절
+    rendered_rows: list[tuple[str, list[str], int]] = []
+    for line_cap in (3, 2):
+        tmp_rows: list[tuple[str, list[str], int]] = []
+        tot_h = header_pad + bottom_pad
+        fits_all = True
+        for r_lbl, r_body in summary_rows:
+            wrapped = _wrap_text(draw, r_body, f_bullet_lg, max_text_w, max_lines=line_cap)
+            row_block_h = max(pill_h + 6, len(wrapped) * 26 + 6)
+            if tot_h + row_block_h + 10 > available_box_h:
+                fits_all = False
+                break
+            tmp_rows.append((r_lbl, wrapped, row_block_h))
+            tot_h += row_block_h + 10
+        if fits_all or line_cap == 2:
+            rendered_rows = tmp_rows
+            break
+
+    # 하단 빈칸 없이 A4 끝선까지 깔끔하게 맞추고 내부 행 간격을 균등 분배
+    box_h = available_box_h
+    total_content_h = sum(r[2] for r in rendered_rows)
+    row_cnt = len(rendered_rows)
+    if row_cnt > 1:
+        free_space = max(0, (box_h - header_pad - bottom_pad) - total_content_h)
+        row_gap = min(28, max(10, free_space // (row_cnt - 1)))
+    else:
+        row_gap = 12
 
     _draw_rounded_rect(
         draw,
@@ -696,9 +790,12 @@ def generate_customer_proposal_files(
 
     draw.text((MARGIN_X + 26, y + 18), "핵심 입지 및 상권 분석 요약", fill=COLOR_NAVY, font=f_sec)
 
-    by = y + 60
+    # 항목 블록을 박스 내부 세로 중앙에 균형 있게 배치
+    used_inner_h = total_content_h + row_gap * max(0, row_cnt - 1)
+    extra_top = max(0, ((box_h - header_pad - bottom_pad) - used_inner_h) // 2)
+    by = y + header_pad + min(extra_top, 16)
+
     for idx_r, (r_lbl, wrapped, row_block_h) in enumerate(rendered_rows):
-        # 좌측 네이비 톤 배지 라벨
         pill_x = MARGIN_X + 26
         pill_bg = "#FEE2E2" if "체크" in r_lbl else "#E6EEF8"
         pill_fg = "#991B1B" if "체크" in r_lbl else COLOR_NAVY
@@ -711,13 +808,13 @@ def generate_customer_proposal_files(
         lw = _text_width(draw, r_lbl, f_pill)
         draw.text((pill_x + (pill_w - lw) / 2, by + 5), r_lbl, fill=pill_fg, font=f_pill)
 
-        # 우측 간결한 개조식 요약 텍스트
         for wi, wl in enumerate(wrapped):
-            draw.text((text_x, by + 3 + wi * 25), wl, fill=COLOR_TEXT, font=f_bullet)
+            draw.text((text_x, by + 3 + wi * 26), wl, fill=COLOR_TEXT, font=f_bullet_lg)
 
-        by += row_block_h + 10
-        if idx_r < len(rendered_rows) - 1:
-            draw.line((MARGIN_X + 26, by - 6, CANVAS_W - MARGIN_X - 24, by - 6), fill=COLOR_DIVIDER, width=1)
+        by += row_block_h + row_gap
+        if idx_r < row_cnt - 1:
+            div_y = by - row_gap // 2 - 2
+            draw.line((MARGIN_X + 26, div_y, CANVAS_W - MARGIN_X - 24, div_y), fill=COLOR_DIVIDER, width=1)
 
     # -------------------------------------------------------------------------
     # 7. 푸터 (유의사항 + 작성일)
