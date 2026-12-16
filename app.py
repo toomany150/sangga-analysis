@@ -27,6 +27,11 @@ from report_service import (
     build_naver_blog_text,
     generate_stage3_ai_report,
 )
+from residential_ui import (
+    init_residential_session_state,
+    render_residential_mode,
+    reset_residential_state,
+)
 from storage_service import (
     SUPABASE_CREATE_TABLE_SQL,
     check_supabase_table_ready,
@@ -43,7 +48,7 @@ BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(dotenv_path=BASE_DIR / ".env", override=False)
 
 st.set_page_config(
-    page_title="참좋은부동산 상가 상권·업종 통합분석기",
+    page_title="참좋은상권분석 · 참좋은주거분석",
     page_icon="🏢",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -115,6 +120,7 @@ def get_secret(key: str, default: str = "") -> str:
 def init_session_state() -> None:
     """다중 사용자 동시 접속 시 데이터 격리를 위해 모든 상태를 세션 단위로 초기화합니다."""
     defaults: dict[str, Any] = {
+        "active_mode": "commercial",  # "commercial" | "residential"
         "authenticated": False,
         "auth_error": "",
         "extracted_raw": None,
@@ -142,6 +148,7 @@ def init_session_state() -> None:
     }
     for key, value in defaults.items():
         st.session_state.setdefault(key, value)
+    init_residential_session_state()
 
 
 def reset_analysis_state() -> None:
@@ -980,7 +987,7 @@ def render_outputs_and_proposal(
             st.download_button(
                 label="📦 전체 파일 일괄 다운로드 (.zip)",
                 data=zip_bytes,
-                file_name="상권분석_전체출력물.zip",
+                file_name="참좋은상권분석_전체출력물.zip",
                 mime="application/zip",
                 type="primary",
                 width="stretch",
@@ -1257,42 +1264,70 @@ with st.sidebar:
                     rec, _ = load_analysis_record(selected_id, supabase_url, supabase_key)
                     if rec and rec.get("payload"):
                         p = rec["payload"]
-                        st.session_state["parsed_result"] = p.get("parsed_result")
-                        st.session_state["cross_check_warnings"] = p.get("cross_check_warnings") or []
-                        st.session_state["stage2_result"] = p.get("stage2_result")
-                        st.session_state["stage3_report"] = p.get("stage3_report")
-                        st.session_state["blog_text"] = p.get("blog_text") or ""
-                        st.session_state["naver_ad_text"] = p.get("naver_ad_text") or ""
-                        st.session_state["daangn_text"] = p.get("daangn_text") or ""
-                        st.session_state["daangn_body_len"] = int(p.get("daangn_body_len") or 0)
-                        st.session_state["field_memo"] = p.get("field_memo") or ""
-                        st.session_state["site_checklist"] = p.get("site_checklist") or {
-                            "micro_location": [],
-                            "facilities": [],
-                            "price_level": None,
-                        }
-                        st.session_state["uploader_reset_nonce"] += 1
-                        st.session_state["proposal_photo_bytes"] = None
-                        st.session_state["current_record_id"] = rec.get("id")
-                        st.session_state["extracted_raw"] = {
-                            "html_name": None,
-                            "html_text": "",
-                            "has_html_file": bool(p.get("has_html_file", False)),
-                            "building_name": "저장본 불러오기",
-                            "building_pdf_text": "",
-                            "building_pages": 0,
-                            "land_name": None,
-                            "land_pdf_text": "",
-                            "land_pages": 0,
-                            "has_land_pdf": bool(p.get("has_land_pdf", False)),
-                            "field_memo": p.get("field_memo") or "",
-                            "extracted_at": str(rec.get("created_at", ""))[:19],
-                        }
-                        st.session_state["analysis_status"] = "success"
-                        st.session_state["analysis_message"] = f"📂 저장된 매물을 불러왔습니다: {rec.get('title', '')}"
-                        st.session_state["storage_notice"] = ""
-                        st.session_state["stage3_error"] = ""
-                        st.rerun()
+                        if p.get("record_type") == "residential":
+                            st.session_state["active_mode"] = "residential"
+                            st.session_state["res_property_type"] = p.get("property_type") or "아파트"
+                            st.session_state["res_deal_type"] = p.get("deal_type") or "매매"
+                            st.session_state["res_complex_name"] = p.get("complex_name") or ""
+                            st.session_state["res_features"] = p.get("features") or []
+                            st.session_state["res_parsed_result"] = p.get("parsed_result")
+                            st.session_state["res_stage2_result"] = p.get("stage2_result")
+                            st.session_state["res_stage3_report"] = p.get("stage3_report")
+                            st.session_state["res_blog_text"] = p.get("blog_text") or ""
+                            st.session_state["res_naver_ad_text"] = p.get("naver_ad_text") or ""
+                            st.session_state["res_daangn_text"] = p.get("daangn_text") or ""
+                            st.session_state["res_daangn_body_len"] = int(p.get("daangn_body_len") or 0)
+                            st.session_state["res_field_memo"] = p.get("field_memo") or ""
+                            st.session_state["res_photo_bytes"] = None
+                            st.session_state["res_record_id"] = rec.get("id")
+                            st.session_state["res_extracted_raw"] = {
+                                "field_memo": p.get("field_memo") or "",
+                                "extracted_at": str(rec.get("created_at", ""))[:19],
+                            }
+                            st.session_state["res_status"] = "success"
+                            st.session_state["res_message"] = f"📂 저장된 주거 매물을 불러왔습니다: {rec.get('title', '')}"
+                            st.session_state["res_storage_notice"] = ""
+                            st.session_state["res_stage3_error"] = ""
+                            st.session_state["res_nonce"] += 1
+                            st.rerun()
+                        else:
+                            st.session_state["active_mode"] = "commercial"
+                            st.session_state["parsed_result"] = p.get("parsed_result")
+                            st.session_state["cross_check_warnings"] = p.get("cross_check_warnings") or []
+                            st.session_state["stage2_result"] = p.get("stage2_result")
+                            st.session_state["stage3_report"] = p.get("stage3_report")
+                            st.session_state["blog_text"] = p.get("blog_text") or ""
+                            st.session_state["naver_ad_text"] = p.get("naver_ad_text") or ""
+                            st.session_state["daangn_text"] = p.get("daangn_text") or ""
+                            st.session_state["daangn_body_len"] = int(p.get("daangn_body_len") or 0)
+                            st.session_state["field_memo"] = p.get("field_memo") or ""
+                            st.session_state["site_checklist"] = p.get("site_checklist") or {
+                                "micro_location": [],
+                                "facilities": [],
+                                "price_level": None,
+                            }
+                            st.session_state["uploader_reset_nonce"] += 1
+                            st.session_state["proposal_photo_bytes"] = None
+                            st.session_state["current_record_id"] = rec.get("id")
+                            st.session_state["extracted_raw"] = {
+                                "html_name": None,
+                                "html_text": "",
+                                "has_html_file": bool(p.get("has_html_file", False)),
+                                "building_name": "저장본 불러오기",
+                                "building_pdf_text": "",
+                                "building_pages": 0,
+                                "land_name": None,
+                                "land_pdf_text": "",
+                                "land_pages": 0,
+                                "has_land_pdf": bool(p.get("has_land_pdf", False)),
+                                "field_memo": p.get("field_memo") or "",
+                                "extracted_at": str(rec.get("created_at", ""))[:19],
+                            }
+                            st.session_state["analysis_status"] = "success"
+                            st.session_state["analysis_message"] = f"📂 저장된 상가 매물을 불러왔습니다: {rec.get('title', '')}"
+                            st.session_state["storage_notice"] = ""
+                            st.session_state["stage3_error"] = ""
+                            st.rerun()
             with sb_c2:
                 if st.button("🗑️ 삭제", width="stretch", key="delete_saved_btn"):
                     ok, _ = delete_analysis_record(selected_id, supabase_url, supabase_key)
@@ -1306,20 +1341,25 @@ with st.sidebar:
 
         st.divider()
         if st.button("🔄 새 물건 분석 (초기화)", width="stretch"):
-            reset_analysis_state()
+            if st.session_state.get("active_mode") == "residential":
+                reset_residential_state()
+            else:
+                reset_analysis_state()
             st.rerun()
         if st.button("🚪 로그아웃", width="stretch"):
             reset_analysis_state()
+            reset_residential_state()
             st.session_state["authenticated"] = False
             st.rerun()
 
 
 # -----------------------------------------------------------------------------
-# 7. 메인 화면 (인증 전 비공개)
+# 7. 메인 화면 (인증 전 비공개 · 상단 참좋은상권분석 / 참좋은주거분석 전환 바)
 # -----------------------------------------------------------------------------
-st.title("🏢 참좋은부동산 상가 상권·업종 통합분석기")
+active_mode = st.session_state.get("active_mode", "commercial")
 
 if not st.session_state["authenticated"]:
+    st.title("🏢 참좋은상권분석 · 🏠 참좋은주거분석")
     if not app_password:
         st.error(
             "보안을 위해 `APP_PASSWORD`가 설정되지 않은 상태에서는 앱을 열 수 없습니다. "
@@ -1346,6 +1386,44 @@ if not st.session_state["authenticated"]:
                     st.session_state["auth_error"] = "비밀번호가 올바르지 않습니다."
         if st.session_state["auth_error"]:
             st.error(st.session_state["auth_error"])
+    st.stop()
+
+hdr_c1, hdr_c2 = st.columns([1.7, 1.3], vertical_alignment="center")
+with hdr_c1:
+    st.title("🏢 참좋은상권분석" if active_mode == "commercial" else "🏠 참좋은주거분석")
+with hdr_c2:
+    m_c1, m_c2 = st.columns(2)
+    with m_c1:
+        if st.button(
+            "🏢 참좋은상권분석",
+            type="primary" if active_mode == "commercial" else "secondary",
+            width="stretch",
+            key="switch_mode_commercial",
+        ):
+            st.session_state["active_mode"] = "commercial"
+            st.rerun()
+    with m_c2:
+        if st.button(
+            "🏠 참좋은주거분석",
+            type="primary" if active_mode == "residential" else "secondary",
+            width="stretch",
+            key="switch_mode_residential",
+        ):
+            st.session_state["active_mode"] = "residential"
+            st.rerun()
+
+if active_mode == "residential":
+    render_residential_mode(
+        get_secret=get_secret,
+        decode_html_bytes=decode_html_bytes,
+        clean_invisible_chars=clean_invisible_chars,
+        extract_clean_html_text=extract_clean_html_text,
+        extract_pdf_text=extract_pdf_text,
+        extract_structured_data_with_gemini=extract_structured_data_with_gemini,
+        is_missing_value=is_missing_value,
+        build_all_outputs_zip=_build_all_outputs_zip,
+        gemini_model_name=GEMINI_MODEL_NAME,
+    )
     st.stop()
 
 st.caption(
