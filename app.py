@@ -185,7 +185,10 @@ class HtmlListingInfo(BaseModel):
     전용면적: str = Field(default="미기재", description="전용면적(㎡), 단위 포함 표기")
     계약면적: str = Field(default="미기재", description="계약면적(㎡), 단위 포함 표기")
     해당층_총층: str = Field(default="미기재", description="해당층/총층 (예: 1층 / 5층)")
-    보증금: str = Field(default="미기재", description="보증금 금액")
+    보증금: str = Field(
+        default="미기재",
+        description="임대 보증금, 전세금, 또는 주거 매매 물건의 매매가(희망가) 금액",
+    )
     월세: str = Field(default="미기재", description="월세 금액")
     관리비: str = Field(default="미기재", description="관리비 금액 및 포함 항목")
     권리금: str = Field(default="미기재", description="권리금 금액 또는 유무")
@@ -451,7 +454,8 @@ def extract_structured_data_with_gemini(
         "- 첨부된 PDF 문서가 있는 경우 표 안의 글자(지번주소, 도로명주소, 19자리 고유번호 PNU, 주용도·층별용도, 사용승인일, 주구조)를 꼼꼼히 판독해 building_ledger에 빠짐없이 채우세요.\n"
         "- 문서나 텍스트에 없는 정보는 추측하지 말고 '미기재'로 표기하세요.\n"
         "- 중개대상물정보 HTML이 미첨부된 경우, [4. 현장 메모 및 매물 조건 텍스트]와 [2. 건축물대장 PDF]에서 "
-        "소재지, 전용면적(㎡), 계약면적(㎡), 해당층/총층, 보증금, 월세, 관리비, 권리금, 주차대수, 건축물용도, 사용승인일을 "
+        "소재지, 전용면적(㎡), 계약면적(㎡), 해당층/총층, 보증금(주거 매매 물건은 매매가·전세는 전세금을 보증금 필드에 기재), "
+        "월세, 관리비, 권리금, 주차대수, 건축물용도, 사용승인일을 "
         "최대한 정확히 추출해 html_info 필드에 채워 넣으세요.\n"
         "- 면적은 반드시 제곱미터(㎡) 단위로만 표기하고 비법정 단위('평')는 쓰지 마세요.\n"
         "- 건축물대장의 19자리 고유번호(PNU)는 하이픈(-)과 공백을 모두 제거한 숫자 19자리로 추출하세요.\n"

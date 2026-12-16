@@ -360,7 +360,7 @@ def build_residential_blog_text(
     lines.append("| :--- | :--- |")
     lines.append(f"| 매물 유형 / 거래 | {property_type} / {deal_type} |")
     lines.append(f"| 소재지 | {ctx['dong_only']} |")
-    lines.append(f"| {ctx['price_label']} | {ctx['price_val']} (관리비: {ctx['maint_str']}) |")
+    lines.append(f"| {ctx['price_label']} | {ctx['price_val']} ({ctx['maint_str']}) |")
     lines.append(f"| 전용면적 / 공급·계약면적 | 전용 {ctx['area_ex']} / 공급·계약 {ctx['area_ct']} |")
     lines.append(f"| 해당층 / 전체층 | {ctx['floor_str']} |")
     lines.append(f"| 건축물 용도 / 구조 | {ctx['actual_use']} / {ctx['structure']} |")
@@ -476,7 +476,7 @@ def build_residential_naver_ad_text(
 
     lines.append("[1. 매물 기본 제원]")
     lines.append(f"- 위치: {ctx['road']}")
-    lines.append(f"- 가격조건: {ctx['price_label']} {ctx['price_val']} / 관리비 {ctx['maint_str']}")
+    lines.append(f"- 가격조건: {ctx['price_label']} {ctx['price_val']} / {ctx['maint_str']}")
     lines.append(f"- 면적/층수: 전용 {ctx['area_ex']} (공급·계약 {ctx['area_ct']}) / {ctx['floor_str']}")
     lines.append(
         f"- 용도/연식/주차: {ctx['actual_use']} / 사용승인 {ctx['approval_date']} / {ctx['parking_str']}"
@@ -551,7 +551,7 @@ def build_residential_daangn_ad_text(
             "",
             "■ 매물 기본 스펙",
             f"• 위치: {ctx['road']}",
-            f"• 유형/조건: {property_type} {deal_type} · {ctx['price_val']} (관리비 {ctx['maint_str']})",
+            f"• 유형/조건: {property_type} {deal_type} · {ctx['price_val']} ({ctx['maint_str']})",
             f"• 면적/층수: 전용 {ctx['area_ex']} / {ctx['floor_str']}",
             f"• 주차/연식: {ctx['parking_str']} · 사용승인 {ctx['approval_date']}",
             "",

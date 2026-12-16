@@ -783,6 +783,12 @@ def run_residential_external_analysis(
             if not lawd_cd and region_info.get("b_code"):
                 lawd_cd = str(region_info["b_code"])[:5]
 
+            if fut_specs is not None:
+                building_specs = fut_specs.result()
+            auto_complex = complex_name.strip() or str(
+                ((building_specs or {}).get("specs") or {}).get("건물명") or ""
+            ).strip()
+
             fut_pop = ex.submit(fetch_admin_dong_population, data_go_kr_key, region_info)
             fut_age = ex.submit(fetch_admin_dong_age_population, data_go_kr_key, region_info)
             fut_rtms = ex.submit(
@@ -792,7 +798,7 @@ def run_residential_external_analysis(
                 deal_type,
                 lawd_cd,
                 dong_for_rtms,
-                complex_name,
+                auto_complex,
                 area_sqm,
                 6,
             )
@@ -802,8 +808,6 @@ def run_residential_external_analysis(
             population = fut_pop.result()
             age_population = fut_age.result()
             real_transactions = fut_rtms.result()
-            if fut_specs is not None:
-                building_specs = fut_specs.result()
             if fut_bld_auto is not None:
                 building_info_auto = fut_bld_auto.result()
             if fut_land is not None:
