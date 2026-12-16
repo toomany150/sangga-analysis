@@ -304,6 +304,33 @@ def _crop_cover_image(photo_bytes: bytes, target_w: int, target_h: int) -> Optio
         return None
 
 
+def _format_key_money_and_maint(key_money_str: str, maint_str: str) -> tuple[str, str]:
+    """고객제안서 KPI 2번 카드용으로 권리금을 강조하고 0원 관리비는 '관리비 없음'으로 정리합니다."""
+    km = (key_money_str or "").strip()
+    if km in ("", "미기재", "-"):
+        km_display = "권리금 문의"
+    elif km in ("없음", "무", "무권리") or re.fullmatch(r"0(?:\.0+)?\s*(?:만\s*)?원?", km):
+        km_display = "무권리"
+    else:
+        km_display = km
+
+    mt = (maint_str or "").strip()
+    mt_compact = re.sub(r"\s+", "", mt)
+    if mt in ("", "미기재", "-"):
+        mt_display = "관리비: 별도 확인"
+    elif (
+        mt in ("없음", "무", "관리비 없음", "관리비없음")
+        or re.fullmatch(r"(?:월)?0(?:\.0+)?(?:만)?원?(?:\([^)]*\))?", mt_compact)
+    ):
+        mt_display = "관리비 없음"
+    elif mt.startswith("관리비"):
+        mt_display = mt
+    else:
+        mt_display = f"관리비: {mt}"
+
+    return km_display, mt_display
+
+
 def _first_valid(*values: Any, default: str = "미기재") -> str:
     """빈 값이나 '미기재', '-' 등을 제외하고 첫 번째 유효한 문자열을 반환합니다."""
     invalid = {"", "미기재", "-", "없음", "해당 없음", "null", "N/A", "None"}
@@ -504,9 +531,11 @@ def generate_customer_proposal_files(
             else "핵심 교통·집객 입지"
         )
 
+    km_display, mt_display = _format_key_money_and_maint(key_money_str, maint_str)
+
     kpi_cards = [
         ("전용면적 / 층수", area_ex, f"{floor_str} · 계약 {area_ct}"),
-        ("관리비 / 권리금", maint_str, f"권리금: {key_money_str}"),
+        ("권리금 / 관리비", km_display, mt_display),
         ("반경 500m 배후 주거", res_main, res_sub),
         ("행정동 인구 / 연령", pop_main, pop_sub),
     ]
