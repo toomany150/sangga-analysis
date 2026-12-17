@@ -272,9 +272,21 @@ class InternalBrokerageInfo(BaseModel):
         default="없음",
         description="현관·공동현관·출입문·도어락·호실·열쇠함 등 물건 비밀번호 및 출입 방법. 없으면 '없음'",
     )
+    고객상담_요약: list[str] = Field(
+        default_factory=list,
+        description=(
+            "고객 상담 내용(매수·임차 문의 손님 상담, 브리핑/현장방문 반응, 희망 조건·금액, 진행 상태 등)이 있으면 "
+            "긴 서술형 문장 대신 핵심만 1줄 개조식(요약식) 항목 리스트로 정리 "
+            "(예: ['12/15 카페 손님: 보증금 2,000만원 조정 시 재방문 희망', '프랜차이즈 문의: 전기 증설 가능 여부 확인 요청']). "
+            "고객 상담 내용이 없으면 빈 배열 []"
+        ),
+    )
     상담_내용: str = Field(
         default="없음",
-        description="임대인·임차인·점주와의 상담 내용, 통화 기록, 협의 조건, 내부 참고 메모 원문 요약. 없으면 '없음'",
+        description=(
+            "임대인·임차인·점주 통화 및 내부 협의 내용(퇴거 일정, 권리금·임대료 조율 폭, 주의사항 등)을 "
+            "긴 서술형 대신 줄바꿈된 개조식 핵심 요약으로 정리. 없으면 '없음'"
+        ),
     )
 
 
@@ -499,8 +511,10 @@ def extract_structured_data_with_gemini(
         "건축물대장의 실제 내용과 대조해 실질적 불일치가 있으면 true와 사유를 작성하세요. "
         "HTML이 미첨부된 경우 불일치 항목은 반드시 false로 반환하세요.\n"
         "- internal_info에는 [1. 중개대상물정보 HTML/TXT] 또는 [4. 현장 메모 · 매물 조건 · 점주 인터뷰]에 기재된 "
-        "임대인(매도인·소유자) 이름·연락처·통신사, 임차인(세입자·점주) 이름·연락처, 물건 비밀번호(현관·도어락·키박스 등), "
-        "상담 내용(통화·협의·인터뷰·특이사항 기록)을 빠짐없이 정확히 추출해 넣으세요. 없는 항목은 '없음'으로 표기하세요."
+        "임대인(매도인·소유자) 이름·연락처·통신사, 임차인(세입자·점주) 이름·연락처, 물건 비밀번호(현관·도어락·키박스 등)를 정확히 추출하세요.\n"
+        "- 특히 고객 상담 내용(문의 손님·브리핑·현장 안내·희망 조건·진행 상황 등)이 있으면 internal_info.고객상담_요약에 "
+        "서술형('~입니다/~습니다/~하셨습니다')을 빼고 한눈에 읽히는 1줄 개조식 요약 목록으로 정리하세요. "
+        "임대인·임차인 통화/협의 메모 역시 internal_info.상담_내용에 간결한 요약식으로 정리하고, 없는 항목은 '없음'(리스트는 [])으로 표기하세요."
     )
 
     html_section = (
@@ -1188,15 +1202,68 @@ def render_outputs_and_proposal(
         )
 
 
-def extract_internal_info_fallback(raw_text: str) -> dict[str, str]:
-    """기존 저장본이나 텍스트 메모에서 임대인·임차인·비밀번호·상담내용을 정규식으로 보조 추출합니다."""
-    out = {
+def _to_concise_consult_bullets(raw_items: Any) -> list[str]:
+    """긴 서술형 상담 기록을 가독성 높은 개조식(요약식) 글머리 목록으로 변환합니다."""
+    if isinstance(raw_items, list):
+        chunks: list[str] = [str(x).strip() for x in raw_items if str(x).strip()]
+    else:
+        txt = str(raw_items or "").strip()
+        if not txt or is_missing_value(txt):
+            return []
+        chunks = []
+        for line in txt.splitlines():
+            s = line.strip()
+            if not s or s.startswith("==="):
+                continue
+            # 한 줄에 너무 긴 여러 문장이 이어진 경우 문장 단위로 분리
+            if len(s) > 95 and ". " in s:
+                chunks.extend(seg.strip() for seg in re.split(r"(?<=[.!?])\s+", s) if seg.strip())
+            else:
+                chunks.append(s)
+
+    endings = [
+        (r"하다고\s*하심\.?$", "함"),
+        (r"하다고\s*합니다\.?$", "함"),
+        (r"하다고\s*함\.?$", ""),
+        (r"라고\s*하심\.?$", ""),
+        (r"라고\s*합니다\.?$", ""),
+        (r"라고\s*함\.?$", ""),
+        (r"가능하다고\s*함\.?$", "가능"),
+        (r"가능합니다\.?$", "가능"),
+        (r"예정입니다\.?$", "예정"),
+        (r"희망합니다\.?$", "희망"),
+        (r"원하심\.?$", "희망"),
+        (r"원합니다\.?$", "희망"),
+        (r"필요합니다\.?$", "필요"),
+        (r"있습니다\.?$", "있음"),
+        (r"없습니다\.?$", "없음"),
+        (r"입니다\.?$", ""),
+        (r"습니다\.?$", ""),
+    ]
+
+    bullets: list[str] = []
+    for ch in chunks:
+        clean = re.sub(r"^[•·▪\-*]+\s*", "", ch).strip()
+        if not clean or is_missing_value(clean):
+            continue
+        for pat, rep in endings:
+            clean = re.sub(pat, rep, clean).strip()
+        clean = clean.rstrip(" .")
+        if clean and clean not in bullets:
+            bullets.append(clean)
+    return bullets
+
+
+def extract_internal_info_fallback(raw_text: str) -> dict[str, Any]:
+    """기존 저장본이나 텍스트 메모에서 임대인·임차인·비밀번호·고객상담·내부상담을 정규식으로 보조 추출합니다."""
+    out: dict[str, Any] = {
         "임대인_이름": "없음",
         "임대인_연락처": "없음",
         "임대인_통신사": "없음",
         "임차인_이름": "없음",
         "임차인_연락처": "없음",
         "물건_비밀번호": "없음",
+        "고객상담_요약": [],
         "상담_내용": "없음",
     }
     text = (raw_text or "").strip()
@@ -1206,25 +1273,64 @@ def extract_internal_info_fallback(raw_text: str) -> dict[str, str]:
     phone_pat = re.compile(r"01[016789][-\s.]?\d{3,4}[-\s.]?\d{4}|0\d{1,2}[-\s.]?\d{3,4}[-\s.]?\d{4}")
     telecom_pat = re.compile(r"(SKT|SK|KT|LGU\+|LG\s*U\+|LG|알뜰폰|유플러스)", re.IGNORECASE)
 
+    customer_lines: list[str] = []
     consult_lines: list[str] = []
-    in_consult_block = False
+    active_block: Optional[str] = None  # "customer" | "general"
+
+    customer_headers = (
+        "고객상담",
+        "고객 상담",
+        "손님상담",
+        "손님 상담",
+        "문의고객",
+        "고객문의",
+        "브리핑내역",
+        "브리핑 내역",
+        "방문상담",
+        "상담이력",
+        "상담 이력",
+        "상담내역",
+        "상담 내역",
+    )
+    general_headers = (
+        "상담내용",
+        "상담 내용",
+        "상담기록",
+        "상담 기록",
+        "통화내용",
+        "통화 내용",
+        "점주 인터뷰",
+        "협의내용",
+        "협의 내용",
+    )
 
     for raw_line in text.splitlines():
         line = raw_line.strip()
         if not line:
             continue
-        if any(k in line for k in ("상담내용", "상담 내용", "상담기록", "상담 기록", "통화내용", "통화 내용", "점주 인터뷰", "협의내용")):
-            in_consult_block = True
+
+        if any(k in line for k in customer_headers):
+            active_block = "customer"
+            after = re.split(r"[:：]", line, maxsplit=1)
+            if len(after) > 1 and after[1].strip():
+                customer_lines.append(after[1].strip())
+            continue
+
+        if any(k in line for k in general_headers):
+            active_block = "general"
             after = re.split(r"[:：]", line, maxsplit=1)
             if len(after) > 1 and after[1].strip():
                 consult_lines.append(after[1].strip())
             continue
 
-        if in_consult_block:
-            if line.startswith("===") or line.startswith("【") or line.startswith("["):
-                in_consult_block = False
+        if active_block:
+            if line.startswith("===") or line.startswith("【") or (line.startswith("[") and line.endswith("]")):
+                active_block = None
             else:
-                consult_lines.append(line)
+                if active_block == "customer":
+                    customer_lines.append(line)
+                else:
+                    consult_lines.append(line)
                 continue
 
         if any(k in line for k in ("임대인", "매도인", "소유자", "집주인")):
@@ -1251,6 +1357,8 @@ def extract_internal_info_fallback(raw_text: str) -> dict[str, str]:
                 val = re.sub(r"^[•·\-\s]*", "", line)
                 out["물건_비밀번호"] = val
 
+    if customer_lines:
+        out["고객상담_요약"] = _to_concise_consult_bullets(customer_lines)
     if consult_lines:
         out["상담_내용"] = "\n".join(consult_lines)
     return out
@@ -1260,7 +1368,7 @@ def render_internal_brokerage_card(
     parsed_result: Optional[dict[str, Any]],
     field_memo: str = "",
 ) -> None:
-    """분석 화면 맨 하단에 사무소 내부 전용 정보(임대인·임차인·비밀번호·상담내용)를 표시합니다."""
+    """분석 화면 맨 하단에 사무소 내부 전용 정보(임대인·임차인·비밀번호·고객상담 요약·내부상담 요약)를 표시합니다."""
     ai_info = (parsed_result or {}).get("internal_info") or {}
     fb_info = extract_internal_info_fallback(field_memo)
 
@@ -1277,9 +1385,27 @@ def render_internal_brokerage_card(
     tenant_name = _pick("임차인_이름")
     tenant_phone = _pick("임차인_연락처")
     door_pw = _pick("물건_비밀번호")
-    consult = _pick("상담_내용")
 
-    has_any = any((landlord_name, landlord_phone, landlord_tel, tenant_name, tenant_phone, door_pw, consult))
+    raw_cust_bullets = ai_info.get("고객상담_요약") or fb_info.get("고객상담_요약") or []
+    customer_bullets = _to_concise_consult_bullets(raw_cust_bullets)
+
+    raw_consult = _pick("상담_내용")
+    consult_bullets = [
+        b for b in _to_concise_consult_bullets(raw_consult) if b not in customer_bullets
+    ]
+
+    has_any = any(
+        (
+            landlord_name,
+            landlord_phone,
+            landlord_tel,
+            tenant_name,
+            tenant_phone,
+            door_pw,
+            customer_bullets,
+            consult_bullets,
+        )
+    )
     if not has_any:
         return
 
@@ -1287,7 +1413,7 @@ def render_internal_brokerage_card(
     with st.container(border=True):
         h_c1, h_c2 = st.columns([2.2, 1.2], vertical_alignment="center")
         with h_c1:
-            st.subheader("🔒 내부 중개 전용 정보 (임대인·임차인·비밀번호·상담내용)")
+            st.subheader("🔒 내부 중개 전용 정보 (임대인·임차인·비밀번호·상담 요약)")
         with h_c2:
             st.badge("사무소 내부 전용 · 블로그/광고/고객제안서 자동 제외", color="red")
 
@@ -1326,9 +1452,20 @@ def render_internal_brokerage_card(
                 alt="내부 중개 전용 임대인·임차인·비밀번호 표",
             )
 
-        if consult:
-            st.markdown("**📝 상담 내용 및 내부 참고 메모**")
-            st.info(consult)
+        if customer_bullets and consult_bullets:
+            c_left, c_right = st.columns(2)
+            with c_left:
+                st.markdown("**🗣️ 고객 상담 핵심 요약**")
+                st.info("\n".join(f"• {b}" for b in customer_bullets))
+            with c_right:
+                st.markdown("**📝 임대인·임차인 협의 및 참고 요약**")
+                st.info("\n".join(f"• {b}" for b in consult_bullets))
+        elif customer_bullets:
+            st.markdown("**🗣️ 고객 상담 핵심 요약**")
+            st.info("\n".join(f"• {b}" for b in customer_bullets))
+        elif consult_bullets:
+            st.markdown("**📝 상담 내용 및 내부 참고 요약**")
+            st.info("\n".join(f"• {b}" for b in consult_bullets))
 
 
 def render_raw_text_preview(raw_data: dict[str, Any], expanded: bool = False) -> None:
