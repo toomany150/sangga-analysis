@@ -118,6 +118,7 @@ def render_residential_mode(
     extract_structured_data_with_gemini: Callable[..., Any],
     is_missing_value: Callable[[str], bool],
     build_all_outputs_zip: Callable[[str, str, str, bytes, bytes], bytes],
+    trigger_multi_file_download: Optional[Callable[[list[tuple[str, bytes, str]]], None]] = None,
     render_internal_brokerage_card: Optional[Callable[[Optional[dict[str, Any]], str], None]] = None,
     gemini_model_name: str = "gemini-3.5-flash",
 ) -> None:
@@ -561,7 +562,7 @@ def render_residential_mode(
     s3_err = st.session_state["res_stage3_error"]
     memo_saved = (st.session_state.get("res_extracted_raw") or {}).get("field_memo", "")
 
-    jpg_bytes, pdf_bytes, zip_bytes = b"", b"", b""
+    jpg_bytes, pdf_bytes = b"", b""
     if report:
         if not blog_text:
             blog_text = build_residential_blog_text(prop_type, deal_type, parsed, s2, report, memo_saved)
@@ -578,7 +579,6 @@ def render_residential_mode(
             field_memo=memo_saved,
             photo_bytes=st.session_state.get("res_photo_bytes"),
         )
-        zip_bytes = build_all_outputs_zip(blog_text, naver_ad_text, daangn_text, jpg_bytes, pdf_bytes)
 
     ac1, ac2, ac3, ac4 = st.columns([2.1, 1.0, 1.5, 1.0])
     with ac1:
@@ -619,17 +619,24 @@ def render_residential_mode(
                     st.session_state["res_storage_notice"] = f"✅ `{title}` 저장 완료 ({where})"
                     st.rerun()
     with ac3:
-        if report and zip_bytes:
-            st.download_button(
-                label="📦 전체 파일 일괄 다운로드 (.zip)",
-                data=zip_bytes,
-                file_name="참좋은주거분석_전체출력물.zip",
-                mime="application/zip",
+        if report and trigger_multi_file_download is not None:
+            if st.button(
+                "📥 전체 파일 일괄 다운로드 (5종)",
                 type="primary",
                 width="stretch",
-                key="res_zip_dl_btn",
-                help="네이버블로그.txt · 네이버광고.txt · 당근광고.txt · 고객제안서.jpg · 고객제안서.pdf 5개 파일을 한 번에 내려받습니다.",
-            )
+                key="res_all_individual_dl_btn",
+                help="압축(ZIP) 없이 네이버블로그.txt · 네이버광고.txt · 당근광고.txt · 고객제안서.jpg · 고객제안서.pdf 5개 개별 파일을 한 번에 내려받습니다.",
+            ):
+                trigger_multi_file_download(
+                    [
+                        ("네이버블로그.txt", blog_text.encode("utf-8"), "text/plain;charset=utf-8"),
+                        ("네이버광고.txt", naver_ad_text.encode("utf-8"), "text/plain;charset=utf-8"),
+                        ("당근광고.txt", daangn_text.encode("utf-8"), "text/plain;charset=utf-8"),
+                        ("고객제안서.jpg", jpg_bytes, "image/jpeg"),
+                        ("고객제안서.pdf", pdf_bytes, "application/pdf"),
+                    ]
+                )
+                st.toast("📥 개별 파일 5종 다운로드를 시작합니다! (브라우저 상단에 '여러 파일 다운로드 허용'이 뜨면 [허용]을 눌러주세요)")
     with ac4:
         if st.button("🔄 AI 원고 재생성", width="stretch", key="res_regen_btn"):
             if not gemini_key:

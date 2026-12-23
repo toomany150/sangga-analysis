@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import base64
 import hmac
 import io
+import json
 import os
 import re
+import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -11,6 +14,7 @@ from typing import Any, Optional
 
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 from bs4 import BeautifulSoup
 from dotenv import load_dotenv
 from google import genai
@@ -930,6 +934,51 @@ def render_core_kpi_and_data_panel(
                 )
 
 
+def trigger_multi_file_download(files: list[tuple[str, bytes, str]]) -> None:
+    """압축(ZIP) 없이 여러 개별 파일을 브라우저 다운로드 폴더로 순차 자동 다운로드합니다."""
+    payload = [
+        {
+            "name": fname,
+            "b64": base64.b64encode(data).decode("ascii"),
+            "mime": mime,
+        }
+        for fname, data, mime in files
+        if data
+    ]
+    if not payload:
+        return
+    nonce = time.time_ns()
+    files_json = json.dumps(payload, ensure_ascii=False)
+    html_code = f"""<!DOCTYPE html>
+<html><body><script>
+// trigger_nonce: {nonce}
+(function() {{
+  const files = {files_json};
+  function b64ToBlob(b64, mime) {{
+    const bin = atob(b64);
+    const len = bin.length;
+    const arr = new Uint8Array(len);
+    for (let i = 0; i < len; i++) arr[i] = bin.charCodeAt(i);
+    return new Blob([arr], {{ type: mime }});
+  }}
+  files.forEach((f, idx) => {{
+    setTimeout(() => {{
+      const blob = b64ToBlob(f.b64, f.mime);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = f.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 20000);
+    }}, idx * 320);
+  }});
+}})();
+</script></body></html>"""
+    components.html(html_code, height=0, width=0)
+
+
 def _build_all_outputs_zip(
     blog_text: str,
     naver_ad_text: str,
@@ -972,7 +1021,6 @@ def render_outputs_and_proposal(
     # 저장본 호환 및 일괄 다운로드용 출력물 사전 준비
     jpg_bytes = b""
     pdf_bytes = b""
-    zip_bytes = b""
     if report:
         if not blog_text:
             blog_text = build_naver_blog_text(
@@ -993,15 +1041,8 @@ def render_outputs_and_proposal(
             field_memo=field_memo,
             photo_bytes=st.session_state.get("proposal_photo_bytes"),
         )
-        zip_bytes = _build_all_outputs_zip(
-            blog_text=blog_text,
-            naver_ad_text=naver_ad_text,
-            daangn_text=daangn_text,
-            jpg_bytes=jpg_bytes,
-            pdf_bytes=pdf_bytes,
-        )
 
-    # 상단 액션 바: 제목 + 저장 + 전체 개별파일 일괄 다운로드(ZIP) + AI 재생성
+    # 상단 액션 바: 제목 + 저장 + 전체 개별파일 일괄 다운로드(압축 없음) + AI 재생성
     act_c1, act_c2, act_c3, act_c4 = st.columns([2.1, 1.0, 1.5, 1.0])
     with act_c1:
         st.subheader("📦 최종 출력물 (ASDIE 3종 · 고객제안서)")
@@ -1039,16 +1080,24 @@ def render_outputs_and_proposal(
                     st.session_state["storage_notice"] = f"✅ `{title}` 저장 완료 ({where})"
                     st.rerun()
     with act_c3:
-        if report and zip_bytes:
-            st.download_button(
-                label="📦 전체 파일 일괄 다운로드 (.zip)",
-                data=zip_bytes,
-                file_name="참좋은상권분석_전체출력물.zip",
-                mime="application/zip",
+        if report:
+            if st.button(
+                "📥 전체 파일 일괄 다운로드 (5종)",
                 type="primary",
                 width="stretch",
-                help="네이버블로그.txt · 네이버광고.txt · 당근광고.txt · 고객제안서.jpg · 고객제안서.pdf 5개 개별 파일을 한 번에 다운로드합니다.",
-            )
+                key="dl_all_individual_btn",
+                help="압축(ZIP) 없이 네이버블로그.txt · 네이버광고.txt · 당근광고.txt · 고객제안서.jpg · 고객제안서.pdf 5개 개별 파일을 한 번에 다운로드합니다.",
+            ):
+                trigger_multi_file_download(
+                    [
+                        ("네이버블로그.txt", blog_text.encode("utf-8"), "text/plain;charset=utf-8"),
+                        ("네이버광고.txt", naver_ad_text.encode("utf-8"), "text/plain;charset=utf-8"),
+                        ("당근광고.txt", daangn_text.encode("utf-8"), "text/plain;charset=utf-8"),
+                        ("고객제안서.jpg", jpg_bytes, "image/jpeg"),
+                        ("고객제안서.pdf", pdf_bytes, "application/pdf"),
+                    ]
+                )
+                st.toast("📥 개별 파일 5종 다운로드를 시작합니다! (브라우저 상단에 '여러 파일 다운로드 허용'이 뜨면 [허용]을 눌러주세요)")
     with act_c4:
         if st.button("🔄 AI 원고 재생성", width="stretch", key="regen_stage3_btn"):
             if not current_gemini_key:
@@ -1744,6 +1793,7 @@ if active_mode == "residential":
         extract_structured_data_with_gemini=extract_structured_data_with_gemini,
         is_missing_value=is_missing_value,
         build_all_outputs_zip=_build_all_outputs_zip,
+        trigger_multi_file_download=trigger_multi_file_download,
         render_internal_brokerage_card=render_internal_brokerage_card,
         gemini_model_name=GEMINI_MODEL_NAME,
     )
