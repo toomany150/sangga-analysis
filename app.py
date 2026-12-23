@@ -1819,14 +1819,14 @@ nonce = st.session_state["uploader_reset_nonce"]
 with st.container(border=True):
     st.subheader("서류·사진 업로드 및 매물 조건·현장 메모 입력")
 
-    col1, col2, col3, col4 = st.columns(4)
+    col1, col2, col3, col4, col5 = st.columns(5)
     with col1:
         html_file = st.file_uploader(
             "파일 1 (선택): 중개대상물정보 (.html/.txt)",
             type=["html", "htm", "txt"],
             key=f"upload_html_{nonce}",
         )
-        st.caption("미첨부 시 아래 텍스트 입력 내용을 사용합니다.")
+        st.caption("미첨부 시 아래 텍스트/매물장요약을 사용합니다.")
     with col2:
         building_pdf_file = st.file_uploader(
             "파일 2 (필수): 건축물대장 PDF (.pdf)",
@@ -1842,8 +1842,15 @@ with st.container(border=True):
         )
         st.caption("미첨부 시 PNU로 자동 조회합니다.")
     with col4:
+        summary_txt_file = st.file_uploader(
+            "파일 4 (선택): 매물장요약 (.txt)",
+            type=["txt"],
+            key=f"upload_summary_txt_{nonce}",
+        )
+        st.caption("등록대장·임대인·상담내역 텍스트 파일 첨부")
+    with col5:
         photo_file = st.file_uploader(
-            "파일 4 (선택): 매물 대표 사진 (.jpg/.png)",
+            "파일 5 (선택): 매물 대표 사진 (.jpg/.png)",
             type=["jpg", "jpeg", "png", "webp"],
             key=f"upload_photo_{nonce}",
         )
@@ -1930,6 +1937,19 @@ if run_integrated:
                 if land_pdf_file is not None:
                     land_pdf_text, land_pages = extract_pdf_text(land_pdf_file.getvalue())
 
+                summary_txt = ""
+                if summary_txt_file is not None:
+                    summary_txt = clean_invisible_chars(decode_html_bytes(summary_txt_file.getvalue()))
+
+                combined_memo = "\n\n".join(
+                    part
+                    for part in (
+                        f"[매물장요약 파일]\n{summary_txt}" if summary_txt else "",
+                        field_memo_input.strip(),
+                    )
+                    if part
+                )
+
                 st.session_state["extracted_raw"] = {
                     "html_name": html_file.name if html_file is not None else None,
                     "html_text": html_text,
@@ -1941,7 +1961,8 @@ if run_integrated:
                     "land_pdf_text": land_pdf_text,
                     "land_pages": land_pages,
                     "has_land_pdf": land_pdf_file is not None,
-                    "field_memo": field_memo_input.strip(),
+                    "summary_name": summary_txt_file.name if summary_txt_file is not None else None,
+                    "field_memo": combined_memo,
                     "extracted_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 }
             except Exception as exc:
