@@ -119,6 +119,7 @@ def render_residential_mode(
     is_missing_value: Callable[[str], bool],
     build_all_outputs_zip: Callable[[str, str, str, bytes, bytes], bytes],
     trigger_multi_file_download: Optional[Callable[[list[tuple[str, bytes, str]]], None]] = None,
+    render_direct_folder_save_widget: Optional[Callable[[list[tuple[str, bytes, str]], str], None]] = None,
     render_internal_brokerage_card: Optional[Callable[[Optional[dict[str, Any]], str], None]] = None,
     gemini_model_name: str = "gemini-3.5-flash",
 ) -> None:
@@ -658,6 +659,18 @@ def render_residential_mode(
                     ]
                 )
                 st.toast("📥 개별 파일 5종 다운로드를 시작합니다! (브라우저 상단에 '여러 파일 다운로드 허용'이 뜨면 [허용]을 눌러주세요)")
+
+    if report and render_direct_folder_save_widget is not None:
+        render_direct_folder_save_widget(
+            [
+                ("네이버블로그.txt", blog_text.encode("utf-8"), "text/plain;charset=utf-8"),
+                ("네이버광고.txt", naver_ad_text.encode("utf-8"), "text/plain;charset=utf-8"),
+                ("당근광고.txt", daangn_text.encode("utf-8"), "text/plain;charset=utf-8"),
+                ("고객제안서.jpg", jpg_bytes, "image/jpeg"),
+                ("고객제안서.pdf", pdf_bytes, "application/pdf"),
+            ],
+            widget_key="res_dir_save",
+        )
     with ac4:
         if st.button("🔄 AI 원고 재생성", width="stretch", key="res_regen_btn"):
             if not gemini_key:

@@ -979,6 +979,171 @@ def trigger_multi_file_download(files: list[tuple[str, bytes, str]]) -> None:
     components.html(html_code, height=0, width=0)
 
 
+def render_direct_folder_save_widget(
+    files: list[tuple[str, bytes, str]],
+    widget_key: str,
+) -> None:
+    """브라우저 File System Access API(Chrome/Edge)로 사용자가 지정한 PC 폴더에 5종 파일을 한 번에 직접 저장합니다."""
+    payload = [
+        {
+            "name": fname,
+            "b64": base64.b64encode(data).decode("ascii"),
+            "mime": mime,
+        }
+        for fname, data, mime in files
+        if data
+    ]
+    if not payload:
+        return
+    files_json = json.dumps(payload, ensure_ascii=False)
+    html_code = f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  body {{
+    margin: 0;
+    padding: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Malgun Gothic", sans-serif;
+    background: transparent;
+  }}
+  .wrap {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border: 1px solid #E2E8F0;
+    border-radius: 8px;
+    background: #F8FAFC;
+  }}
+  .path-box {{
+    flex: 1;
+    min-width: 210px;
+    padding: 7px 11px;
+    border: 1px solid #CBD5E1;
+    border-radius: 6px;
+    background: #FFFFFF;
+    font-size: 13px;
+    color: #334155;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }}
+  .btn {{
+    padding: 7px 13px;
+    border-radius: 6px;
+    border: 1px solid #CBD5E1;
+    background: #FFFFFF;
+    color: #0F172A;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }}
+  .btn:hover {{ background: #F1F5F9; }}
+  .btn-primary {{
+    background: #1B365D;
+    color: #FFFFFF;
+    border-color: #1B365D;
+  }}
+  .btn-primary:hover {{ background: #26487A; }}
+  .status {{
+    width: 100%;
+    font-size: 12px;
+    color: #475569;
+    margin-top: 2px;
+  }}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="pathBox_{widget_key}" class="path-box">📁 저장할 폴더가 아직 지정되지 않았습니다 (기본: 다운로드 폴더)</div>
+  <button id="pickBtn_{widget_key}" class="btn" type="button">📂 저장 폴더 지정</button>
+  <button id="saveBtn_{widget_key}" class="btn btn-primary" type="button">📥 지정 폴더로 5종 한 번에 저장</button>
+  <div id="status_{widget_key}" class="status">Chrome/Edge에서 폴더를 1회 지정하면 5개 파일이 압축 없이 해당 폴더로 바로 저장됩니다.</div>
+</div>
+<script>
+(function() {{
+  const files = {files_json};
+  let dirHandle = null;
+  const pathBox = document.getElementById('pathBox_{widget_key}');
+  const statusEl = document.getElementById('status_{widget_key}');
+  const pickBtn = document.getElementById('pickBtn_{widget_key}');
+  const saveBtn = document.getElementById('saveBtn_{widget_key}');
+
+  function b64ToUint8(b64) {{
+    const bin = atob(b64);
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return arr;
+  }}
+
+  function fallbackDownloadAll() {{
+    files.forEach((f, idx) => {{
+      setTimeout(() => {{
+        const blob = new Blob([b64ToUint8(f.b64)], {{ type: f.mime }});
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = f.name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 20000);
+      }}, idx * 320);
+    }});
+    statusEl.textContent = '📥 브라우저 기본 다운로드 폴더로 5개 파일 다운로드를 시작했습니다.';
+  }}
+
+  pickBtn.addEventListener('click', async () => {{
+    if (!window.showDirectoryPicker) {{
+      statusEl.textContent = '⚠️ 현재 브라우저는 폴더 직접 지정을 지원하지 않아 기본 다운로드 폴더로 저장됩니다.';
+      return;
+    }}
+    try {{
+      dirHandle = await window.showDirectoryPicker({{ mode: 'readwrite' }});
+      pathBox.textContent = '📁 지정된 폴더: ' + dirHandle.name;
+      statusEl.textContent = '✅ 폴더 지정 완료! 이제 [지정 폴더로 5종 한 번에 저장]을 누르세요.';
+    }} catch (e) {{
+      if (e && e.name !== 'AbortError') {{
+        statusEl.textContent = '⚠️ 폴더 선택 오류: ' + e.message;
+      }}
+    }}
+  }});
+
+  saveBtn.addEventListener('click', async () => {{
+    if (!window.showDirectoryPicker) {{
+      fallbackDownloadAll();
+      return;
+    }}
+    try {{
+      if (!dirHandle) {{
+        dirHandle = await window.showDirectoryPicker({{ mode: 'readwrite' }});
+        pathBox.textContent = '📁 지정된 폴더: ' + dirHandle.name;
+      }}
+      let saved = 0;
+      for (const f of files) {{
+        const fh = await dirHandle.getFileHandle(f.name, {{ create: true }});
+        const writable = await fh.createWritable();
+        await writable.write(b64ToUint8(f.b64));
+        await writable.close();
+        saved += 1;
+      }}
+      statusEl.textContent = '🎉 [' + dirHandle.name + '] 폴더에 ' + saved + '개 파일 저장 완료!';
+    }} catch (e) {{
+      if (e && e.name === 'AbortError') return;
+      statusEl.textContent = '⚠️ 지정 폴더 저장 제한으로 기본 다운로드 폴더로 전환합니다.';
+      fallbackDownloadAll();
+    }}
+  }});
+}})();
+</script>
+</body>
+</html>"""
+    components.html(html_code, height=96)
+
+
 def _build_all_outputs_zip(
     blog_text: str,
     naver_ad_text: str,
@@ -1098,6 +1263,18 @@ def render_outputs_and_proposal(
                     ]
                 )
                 st.toast("📥 개별 파일 5종 다운로드를 시작합니다! (브라우저 상단에 '여러 파일 다운로드 허용'이 뜨면 [허용]을 눌러주세요)")
+
+    if report:
+        render_direct_folder_save_widget(
+            [
+                ("네이버블로그.txt", blog_text.encode("utf-8"), "text/plain;charset=utf-8"),
+                ("네이버광고.txt", naver_ad_text.encode("utf-8"), "text/plain;charset=utf-8"),
+                ("당근광고.txt", daangn_text.encode("utf-8"), "text/plain;charset=utf-8"),
+                ("고객제안서.jpg", jpg_bytes, "image/jpeg"),
+                ("고객제안서.pdf", pdf_bytes, "application/pdf"),
+            ],
+            widget_key="comm_dir_save",
+        )
     with act_c4:
         if st.button("🔄 AI 원고 재생성", width="stretch", key="regen_stage3_btn"):
             if not current_gemini_key:
@@ -1794,6 +1971,7 @@ if active_mode == "residential":
         is_missing_value=is_missing_value,
         build_all_outputs_zip=_build_all_outputs_zip,
         trigger_multi_file_download=trigger_multi_file_download,
+        render_direct_folder_save_widget=render_direct_folder_save_widget,
         render_internal_brokerage_card=render_internal_brokerage_card,
         gemini_model_name=GEMINI_MODEL_NAME,
     )
