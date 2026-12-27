@@ -26,6 +26,7 @@ from proposal_service import (
     MARGIN_X,
     _crop_cover_image,
     _draw_rounded_rect,
+    _extract_public_item_no,
     _first_valid,
     _format_key_money_and_maint,
     _load_font,
@@ -359,6 +360,9 @@ def build_residential_blog_text(
     lines.append("## 1. 주거 매물 핵심 제원")
     lines.append("| 항목 | 내용 |")
     lines.append("| :--- | :--- |")
+    pub_item_no = _extract_public_item_no(parsed_result, field_memo)
+    if pub_item_no:
+        lines.append(f"| 매물번호 | {pub_item_no} |")
     lines.append(f"| 매물 유형 / 거래 | {property_type} / {deal_type} |")
     lines.append(f"| 소재지 | {ctx['dong_only']} |")
     lines.append(f"| {ctx['price_label']} | {ctx['price_val']} ({ctx['maint_str']}) |")
@@ -476,6 +480,9 @@ def build_residential_naver_ad_text(
     lines.append("")
 
     lines.append("[1. 매물 기본 제원]")
+    pub_item_no = _extract_public_item_no(parsed_result, field_memo)
+    if pub_item_no:
+        lines.append(f"- 매물번호: {pub_item_no}")
     lines.append(f"- 위치: {ctx['road']}")
     lines.append(f"- 가격조건: {ctx['price_label']} {ctx['price_val']} / {ctx['maint_str']}")
     lines.append(f"- 면적/층수: 전용 {ctx['area_ex']} (공급·계약 {ctx['area_ct']}) / {ctx['floor_str']}")
@@ -547,10 +554,12 @@ def build_residential_daangn_ad_text(
     public_memo = _trim_sentence((report.get("현장_핵심_포인트") or "").strip(), 72)
 
     def _assemble(reason_lim: int, comment_lim: int) -> str:
+        pub_item_no = _extract_public_item_no(parsed_result, field_memo)
         body: list[str] = [
             f"🏠 {hook}",
             "",
             "■ 매물 기본 스펙",
+            *( [f"• 매물번호: {pub_item_no}"] if pub_item_no else [] ),
             f"• 위치: {ctx['road']}",
             f"• 유형/조건: {property_type} {deal_type} · {ctx['price_val']} ({ctx['maint_str']})",
             f"• 면적/층수: 전용 {ctx['area_ex']} / {ctx['floor_str']}",
@@ -675,7 +684,13 @@ def generate_residential_proposal_files(
     pv_w = _text_width(draw, p_val, vf)
     draw.text((badge_x + (badge_w - pv_w) / 2, y + 41), p_val, fill="#FFFFFF", font=vf)
 
-    draw.text((MARGIN_X, y + 2), f"참좋은주거분석 · {property_type} {deal_type} 브리핑", fill=COLOR_BLUE, font=f_eyebrow)
+    pub_item_no = _extract_public_item_no(parsed_result, field_memo)
+    eyebrow_res = (
+        f"참좋은주거분석 · {property_type} {deal_type} 브리핑  |  매물번호 {pub_item_no}"
+        if pub_item_no
+        else f"참좋은주거분석 · {property_type} {deal_type} 브리핑"
+    )
+    draw.text((MARGIN_X, y + 2), eyebrow_res, fill=COLOR_BLUE, font=f_eyebrow)
     title_addr = ctx["jibun"]
     title_max_w = badge_x - MARGIN_X - 24
     tf = f_title

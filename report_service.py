@@ -353,6 +353,20 @@ def _first_valid(*values: Any, default: str = "미기재") -> str:
     return default
 
 
+def _extract_public_item_no(parsed_result: dict[str, Any], field_memo: str = "") -> str:
+    """대외용 원고에 노출할 관리 매물번호를 추출하며 앞의 #, ## 기호는 제거합니다."""
+    internal = (parsed_result or {}).get("internal_info") or {}
+    raw = str(internal.get("관리_매물번호") or "").strip()
+    if not raw or raw in ("없음", "미기재", "-", "null", "None"):
+        m = re.search(
+            r"(?:관리\s*매물번호|매물번호|물건번호)\s*[:：]?\s*([#A-Za-z0-9가-힣_\-]+)",
+            field_memo or "",
+        )
+        raw = m.group(1).strip() if m else ""
+    cleaned = re.sub(r"^[#\s]+", "", raw).strip()
+    return "" if cleaned in ("", "없음", "미기재", "-", "null", "None") else cleaned
+
+
 def _extract_common_context(
     parsed_result: dict[str, Any],
     stage2_result: Optional[dict[str, Any]],
@@ -456,6 +470,9 @@ def build_naver_blog_text(
     lines.append("## 1. 매물 핵심 제원")
     lines.append("| 항목 | 내용 |")
     lines.append("| :--- | :--- |")
+    pub_item_no = _extract_public_item_no(parsed_result, field_memo)
+    if pub_item_no:
+        lines.append(f"| 매물번호 | {pub_item_no} |")
     lines.append(f"| 소재지 | {ctx['dong_only']} |")
     lines.append(
         f"| 전용면적 / 계약면적 | 전용 {h.get('전용면적', '미기재')} / 계약 {h.get('계약면적', '미기재')} |"
@@ -627,6 +644,9 @@ def build_naver_ad_text(
     lines.append("")
 
     lines.append("[1. 매물 기본 제원]")
+    pub_item_no = _extract_public_item_no(parsed_result, field_memo)
+    if pub_item_no:
+        lines.append(f"- 매물번호: {pub_item_no}")
     lines.append(f"- 위치: {ctx['full_addr']}")
     lines.append(f"- 면적/층수: 전용 {h.get('전용면적', '미기재')} (계약 {h.get('계약면적', '미기재')}) / {h.get('해당층_총층', '미기재')}")
     lines.append(
@@ -806,14 +826,19 @@ def build_daangn_ad_text(
                     f"{biz.get('순위', '')}. {biz.get('업종명', '')} — {_trim_sentence(biz.get('추천_사유', ''), max(26, reason_limit - 16))}"
                 )
 
-        body: list[str] = [
-            f"📌 {hook_line}",
-            "",
+        pub_item_no = _extract_public_item_no(parsed_result, field_memo)
+        spec_lines = [
             "■ 매물 기본 스펙",
+            *( [f"• 매물번호: {pub_item_no}"] if pub_item_no else [] ),
             f"• 위치: {ctx['full_addr']}",
             f"• 면적/층수: 전용 {area_str} / {floor_str}",
             f"• 임대조건: {' / '.join(rent_parts)}",
             f"• 용도/주차: {use_str} · {zoning_str} · 주차 {parking_str}",
+        ]
+        body: list[str] = [
+            f"📌 {hook_line}",
+            "",
+            *spec_lines,
             "",
             "■ 입지·상권 핵심 강점",
         ]

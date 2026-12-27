@@ -374,6 +374,19 @@ def _extract_utility_summary(
     return f"화장실 {toilet} · 주차 {parking} · 전기 {elec} · 수도 {water} · 가스 {gas}"
 
 
+def _extract_public_item_no(parsed_result: dict[str, Any], field_memo: str = "") -> str:
+    internal = (parsed_result or {}).get("internal_info") or {}
+    raw = str(internal.get("관리_매물번호") or "").strip()
+    if not raw or raw in ("없음", "미기재", "-", "null", "None"):
+        m = re.search(
+            r"(?:관리\s*매물번호|매물번호|물건번호)\s*[:：]?\s*([#A-Za-z0-9가-힣_\-]+)",
+            field_memo or "",
+        )
+        raw = m.group(1).strip() if m else ""
+    cleaned = re.sub(r"^[#\s]+", "", raw).strip()
+    return "" if cleaned in ("", "없음", "미기재", "-", "null", "None") else cleaned
+
+
 def _format_key_money_and_maint(key_money_str: str, maint_str: str) -> tuple[str, str]:
     """고객제안서 KPI 2번 카드용으로 권리금을 강조하고 0원 관리비는 '관리비 없음'으로 정리합니다."""
     km = (key_money_str or "").strip()
@@ -552,7 +565,13 @@ def generate_customer_proposal_files(
         uw = _text_width(draw, ul, f_badge_util)
         draw.text((badge_x + (badge_w - uw) / 2, y + 73 + ui * 17), ul, fill="#E2E8F0", font=f_badge_util)
 
-    draw.text((MARGIN_X, y + 4), "상가 입지·상권 통합 브리핑", fill=COLOR_BLUE, font=f_eyebrow)
+    pub_item_no = _extract_public_item_no(parsed_result, field_memo)
+    eyebrow_txt = (
+        f"상가 입지·상권 통합 브리핑  |  매물번호 {pub_item_no}"
+        if pub_item_no
+        else "상가 입지·상권 통합 브리핑"
+    )
+    draw.text((MARGIN_X, y + 4), eyebrow_txt, fill=COLOR_BLUE, font=f_eyebrow)
     title_max_w = badge_x - MARGIN_X - 20
     title_font = f_title
     for t_sz in (34, 30, 26, 22):
