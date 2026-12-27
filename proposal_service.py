@@ -304,6 +304,76 @@ def _crop_cover_image(photo_bytes: bytes, target_w: int, target_h: int) -> Optio
         return None
 
 
+def _extract_utility_summary(
+    parking_str: str,
+    field_memo: str,
+    report: dict[str, Any],
+) -> str:
+    """매물 메모·주차·리포트에서 화장실/주차장/전기/수도/가스 정보를 추출해 간결한 1~2줄 요약으로 반환합니다."""
+    blob = "\n".join(
+        str(x or "")
+        for x in (
+            field_memo,
+            report.get("현장_핵심_포인트"),
+            " ".join(str(b.get("필수_시설_체크포인트", "")) for b in (report.get("추천_업종_TOP3") or [])),
+        )
+    )
+
+    # 1) 화장실
+    if re.search(r"내부\s*화장실|화장실\s*내부|전용\s*화장실", blob):
+        toilet = "내부"
+    elif re.search(r"외부\s*화장실|공용\s*화장실", blob):
+        toilet = "외부(공용)"
+    elif "화장실" in blob:
+        toilet = "있음"
+    else:
+        toilet = "확인필요"
+
+    # 2) 주차장
+    pk = (parking_str or "").strip()
+    if pk and pk not in ("미기재", "-", "0", "0대", "없음", "불가"):
+        parking = pk if "주차" not in pk else pk.replace("주차", "").strip()
+    elif re.search(r"주차\s*용이|주차\s*가능|주차장\s*완비", blob):
+        parking = "가능"
+    elif re.search(r"주차\s*불가|주차\s*없음", blob):
+        parking = "불가"
+    else:
+        parking = "확인필요"
+
+    # 3) 전기
+    m_kw = re.search(r"(\d+(?:\.\d+)?)\s*kW\s*↑?", blob, re.IGNORECASE)
+    if m_kw:
+        elec = f"{m_kw.group(1)}kW" + ("↑" if "↑" in m_kw.group(0) or "이상" in blob else "")
+    elif re.search(r"삼상\s*전기|3상\s*전기", blob):
+        elec = "3상"
+    elif "전기" in blob:
+        elec = "인입"
+    else:
+        elec = "확인필요"
+
+    # 4) 수도
+    if re.search(r"상수도|급배수|급수|수도\s*인입|수도\s*연결|수도\s*가능|수도\s*완비", blob):
+        water = "인입"
+    elif "수도" in blob:
+        water = "있음"
+    else:
+        water = "확인필요"
+
+    # 5) 가스
+    if re.search(r"도시\s*가스", blob):
+        gas = "도시가스"
+    elif re.search(r"LPG|엘피지", blob, re.IGNORECASE):
+        gas = "LPG"
+    elif re.search(r"가스\s*없음|가스\s*미인입", blob):
+        gas = "없음"
+    elif "가스" in blob or "까스" in blob:
+        gas = "인입"
+    else:
+        gas = "확인필요"
+
+    return f"화장실 {toilet} · 주차 {parking} · 전기 {elec} · 수도 {water} · 가스 {gas}"
+
+
 def _format_key_money_and_maint(key_money_str: str, maint_str: str) -> tuple[str, str]:
     """고객제안서 KPI 2번 카드용으로 권리금을 강조하고 0원 관리비는 '관리비 없음'으로 정리합니다."""
     km = (key_money_str or "").strip()
@@ -451,9 +521,14 @@ def generate_customer_proposal_files(
     y = 38
 
     # -------------------------------------------------------------------------
-    # 1. 상단 헤더 (Eyebrow + 메인 주소 타이틀 + 우측 네이비 임대조건 배지)
+    # 1. 상단 헤더 (Eyebrow + 메인 주소 타이틀 + 우측 네이비 임대조건·설비 배지)
     # -------------------------------------------------------------------------
-    badge_w, badge_h = 315, 82
+    util_text = _extract_utility_summary(parking_str, field_memo, report)
+    f_badge_util = _load_font(13, bold=False)
+
+    badge_w = 410
+    util_lines = _wrap_text(draw, util_text, f_badge_util, badge_w - 24, max_lines=2)
+    badge_h = 98 if len(util_lines) == 1 else 112
     badge_x = CANVAS_W - MARGIN_X - badge_w
     _draw_rounded_rect(
         draw,
@@ -463,27 +538,34 @@ def generate_customer_proposal_files(
     )
     badge_lbl = "임대 조건 (보증금 / 월세)"
     bl_w = _text_width(draw, badge_lbl, f_badge_lbl)
-    draw.text((badge_x + (badge_w - bl_w) / 2, y + 14), badge_lbl, fill="#CBD5E1", font=f_badge_lbl)
+    draw.text((badge_x + (badge_w - bl_w) / 2, y + 10), badge_lbl, fill="#CBD5E1", font=f_badge_lbl)
 
     rent_badge_text = f"{deposit_str} / {rent_str}"
     val_font = f_badge_val
     if _text_width(draw, rent_badge_text, val_font) > badge_w - 24:
         val_font = _load_font(21, bold=True)
     bv_w = _text_width(draw, rent_badge_text, val_font)
-    draw.text((badge_x + (badge_w - bv_w) / 2, y + 43), rent_badge_text, fill="#FFFFFF", font=val_font)
+    draw.text((badge_x + (badge_w - bv_w) / 2, y + 34), rent_badge_text, fill="#FFFFFF", font=val_font)
 
-    draw.text((MARGIN_X, y + 2), "상가 입지·상권 통합 브리핑", fill=COLOR_BLUE, font=f_eyebrow)
-    title_max_w = badge_x - MARGIN_X - 24
+    draw.line((badge_x + 14, y + 68, badge_x + badge_w - 14, y + 68), fill="#334E7B", width=1)
+    for ui, ul in enumerate(util_lines):
+        uw = _text_width(draw, ul, f_badge_util)
+        draw.text((badge_x + (badge_w - uw) / 2, y + 73 + ui * 17), ul, fill="#E2E8F0", font=f_badge_util)
+
+    draw.text((MARGIN_X, y + 4), "상가 입지·상권 통합 브리핑", fill=COLOR_BLUE, font=f_eyebrow)
+    title_max_w = badge_x - MARGIN_X - 20
     title_font = f_title
-    if _text_width(draw, title_addr, title_font) > title_max_w:
-        title_font = _load_font(31, bold=True)
-    if _text_width(draw, title_addr, title_font) > title_max_w:
-        title_font = _load_font(26, bold=True)
-    draw.text((MARGIN_X, y + 34), title_addr, fill=COLOR_NAVY, font=title_font)
+    for t_sz in (34, 30, 26, 22):
+        if _text_width(draw, title_addr, title_font) <= title_max_w:
+            break
+        title_font = _load_font(t_sz, bold=True)
+    title_fit = _wrap_text(draw, title_addr, title_font, title_max_w, max_lines=2)
+    for ti, tl in enumerate(title_fit):
+        draw.text((MARGIN_X, y + 34 + ti * 32), tl, fill=COLOR_NAVY, font=title_font)
 
-    y += badge_h + 14
+    y += badge_h + 12
     draw.line((MARGIN_X, y, CANVAS_W - MARGIN_X, y), fill=COLOR_NAVY, width=3)
-    y += 14
+    y += 12
 
     # -------------------------------------------------------------------------
     # 2. 4개 핵심 KPI 요약 카드 (참조 이미지와 동일한 4열 구성 · 2줄 보조문구 지원)
