@@ -252,6 +252,10 @@ class CrossCheckAssessment(BaseModel):
 
 
 class InternalBrokerageInfo(BaseModel):
+    관리_매물번호: str = Field(
+        default="없음",
+        description="매물장·메모에 있는 관리 매물번호(앞의 #, ## 기호는 반드시 제거한 순수 번호, 예: 부상임HD94). 없으면 '없음'",
+    )
     임대인_이름: str = Field(
         default="없음",
         description="임대인(매도인·소유자·집주인) 이름. 문서/메모에 없으면 '없음'",
@@ -515,7 +519,7 @@ def extract_structured_data_with_gemini(
         "건축물대장의 실제 내용과 대조해 실질적 불일치가 있으면 true와 사유를 작성하세요. "
         "HTML이 미첨부된 경우 불일치 항목은 반드시 false로 반환하세요.\n"
         "- internal_info에는 [1. 중개대상물정보 HTML/TXT] 또는 [4. 현장 메모 · 매물 조건 · 점주 인터뷰]에 기재된 "
-        "임대인(매도인·소유자) 이름·연락처·통신사, 임차인(세입자·점주) 이름·연락처, 물건 비밀번호(현관·도어락·키박스 등)를 정확히 추출하세요.\n"
+        "관리 매물번호(앞의 #, ## 기호 제거), 임대인(매도인·소유자) 이름·연락처·통신사, 임차인(세입자·점주) 이름·연락처, 물건 비밀번호(현관·도어락·키박스 등)를 정확히 추출하세요.\n"
         "- 특히 고객 상담 내용(문의 손님·브리핑·현장 안내·희망 조건·진행 상황 등)이 있으면 internal_info.고객상담_요약에 "
         "서술형('~입니다/~습니다/~하셨습니다')을 빼고 한눈에 읽히는 1줄 개조식 요약 목록으로 정리하세요. "
         "임대인·임차인 통화/협의 메모 역시 internal_info.상담_내용에 간결한 요약식으로 정리하고, 없는 항목은 '없음'(리스트는 [])으로 표기하세요."
@@ -1480,9 +1484,19 @@ def _to_concise_consult_bullets(raw_items: Any) -> list[str]:
     return bullets
 
 
+def _clean_item_no(val: str) -> str:
+    """관리 매물번호 앞의 #, ## 기호와 공백을 제거합니다."""
+    s = (val or "").strip()
+    if not s or is_missing_value(s):
+        return ""
+    s = re.sub(r"^[#\s]+", "", s).strip()
+    return s
+
+
 def extract_internal_info_fallback(raw_text: str) -> dict[str, Any]:
-    """기존 저장본이나 텍스트 메모에서 임대인·임차인·비밀번호·고객상담·내부상담을 정규식으로 보조 추출합니다."""
+    """기존 저장본이나 텍스트 메모에서 관리매물번호·임대인·임차인·비밀번호·고객상담·내부상담을 정규식으로 보조 추출합니다."""
     out: dict[str, Any] = {
+        "관리_매물번호": "없음",
         "임대인_이름": "없음",
         "임대인_연락처": "없음",
         "임대인_통신사": "없음",
@@ -1559,6 +1573,13 @@ def extract_internal_info_fallback(raw_text: str) -> dict[str, Any]:
                     consult_lines.append(line)
                 continue
 
+        if any(k in line for k in ("관리 매물번호", "관리매물번호", "매물번호", "물건번호")):
+            m_no = re.search(r"(?:관리\s*매물번호|매물번호|물건번호)\s*[:：]?\s*([#A-Za-z0-9가-힣_\-]+)", line)
+            if m_no and out["관리_매물번호"] == "없음":
+                cleaned_no = _clean_item_no(m_no.group(1))
+                if cleaned_no:
+                    out["관리_매물번호"] = cleaned_no
+
         if any(k in line for k in ("임대인", "매도인", "소유자", "집주인")):
             ph = phone_pat.search(line)
             if ph and out["임대인_연락처"] == "없음":
@@ -1605,6 +1626,7 @@ def render_internal_brokerage_card(
                 return v
         return ""
 
+    item_no = _clean_item_no(_pick("관리_매물번호"))
     landlord_name = _pick("임대인_이름")
     landlord_phone = _pick("임대인_연락처")
     landlord_tel = _pick("임대인_통신사")
@@ -1622,6 +1644,7 @@ def render_internal_brokerage_card(
 
     has_any = any(
         (
+            item_no,
             landlord_name,
             landlord_phone,
             landlord_tel,
@@ -1639,11 +1662,13 @@ def render_internal_brokerage_card(
     with st.container(border=True):
         h_c1, h_c2 = st.columns([2.2, 1.2], vertical_alignment="center")
         with h_c1:
-            st.subheader("🔒 내부 중개 전용 정보 (임대인·임차인·비밀번호·상담 요약)")
+            st.subheader("🔒 내부 중개 전용 정보 (관리매물번호·임대인·임차인·비밀번호·상담 요약)")
         with h_c2:
             st.badge("사무소 내부 전용 · 블로그/광고/고객제안서 자동 제외", color="red")
 
         info_rows: list[tuple[str, str]] = []
+        if item_no:
+            info_rows.append(("관리 매물번호", item_no))
         landlord_bits = [
             x
             for x in (
