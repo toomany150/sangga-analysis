@@ -642,23 +642,17 @@ def render_residential_mode(
                     st.rerun()
     with ac3:
         if report and trigger_multi_file_download is not None:
-            if st.button(
-                "📥 전체 파일 일괄 다운로드 (5종)",
-                type="primary",
-                width="stretch",
-                key="res_all_individual_dl_btn",
-                help="압축(ZIP) 없이 네이버블로그.txt · 네이버광고.txt · 당근광고.txt · 고객제안서.jpg · 고객제안서.pdf 5개 개별 파일을 한 번에 내려받습니다.",
-            ):
-                trigger_multi_file_download(
-                    [
-                        ("네이버블로그.txt", blog_text.encode("utf-8"), "text/plain;charset=utf-8"),
-                        ("네이버광고.txt", naver_ad_text.encode("utf-8"), "text/plain;charset=utf-8"),
-                        ("당근광고.txt", daangn_text.encode("utf-8"), "text/plain;charset=utf-8"),
-                        ("고객제안서.jpg", jpg_bytes, "image/jpeg"),
-                        ("고객제안서.pdf", pdf_bytes, "application/pdf"),
-                    ]
-                )
-                st.toast("📥 개별 파일 5종 다운로드를 시작합니다! (브라우저 상단에 '여러 파일 다운로드 허용'이 뜨면 [허용]을 눌러주세요)")
+            trigger_multi_file_download(
+                [
+                    ("네이버블로그.txt", blog_text.encode("utf-8"), "text/plain;charset=utf-8"),
+                    ("네이버광고.txt", naver_ad_text.encode("utf-8"), "text/plain;charset=utf-8"),
+                    ("당근광고.txt", daangn_text.encode("utf-8"), "text/plain;charset=utf-8"),
+                    ("고객제안서.jpg", jpg_bytes, "image/jpeg"),
+                    ("고객제안서.pdf", pdf_bytes, "application/pdf"),
+                ],
+                button_label="📥 전체 파일 일괄 다운로드 (5종)",
+                widget_key="res_multi_dl",
+            )
 
     if report and render_direct_folder_save_widget is not None:
         render_direct_folder_save_widget(

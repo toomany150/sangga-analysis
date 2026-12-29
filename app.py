@@ -938,6 +938,96 @@ def render_core_kpi_and_data_panel(
                 )
 
 
+def render_direct_multi_download_button(
+    files: list[tuple[str, bytes, str]],
+    button_label: str = "📥 전체 파일 일괄 다운로드 (5종)",
+    widget_key: str = "multi_dl_btn",
+) -> None:
+    """사용자 클릭 제스처를 직접 유지하는 HTML 버튼으로 5종 파일을 한 번에 다운로드합니다."""
+    payload = [
+        {
+            "name": fname,
+            "b64": base64.b64encode(data).decode("ascii"),
+            "mime": mime,
+        }
+        for fname, data, mime in files
+        if data
+    ]
+    if not payload:
+        return
+    files_json = json.dumps(payload, ensure_ascii=False)
+    html_code = f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  html, body {{
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    background: transparent;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Malgun Gothic", sans-serif;
+  }}
+  .dl-btn {{
+    width: 100%;
+    height: 38px;
+    border: none;
+    border-radius: 8px;
+    background: #FF4B4B;
+    color: #FFFFFF;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    transition: background 0.15s ease;
+  }}
+  .dl-btn:hover {{ background: #E03E3E; }}
+  .dl-btn:active {{ transform: scale(0.99); }}
+</style>
+</head>
+<body>
+<button id="btn_{widget_key}" class="dl-btn" type="button">{button_label}</button>
+<script>
+(function() {{
+  const files = {files_json};
+  const btn = document.getElementById('btn_{widget_key}');
+  function b64ToBlob(b64, mime) {{
+    const bin = atob(b64);
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return new Blob([arr], {{ type: mime }});
+  }}
+  btn.addEventListener('click', function() {{
+    const orig = btn.textContent;
+    btn.textContent = '⏳ 5종 다운로드 중...';
+    files.forEach((f, idx) => {{
+      setTimeout(() => {{
+        const blob = b64ToBlob(f.b64, f.mime);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = f.name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 20000);
+        if (idx === files.length - 1) {{
+          setTimeout(() => {{ btn.textContent = '✅ 5종 다운로드 완료!'; }}, 250);
+          setTimeout(() => {{ btn.textContent = orig; }}, 3000);
+        }}
+      }}, idx * 250);
+    }});
+  }});
+}})();
+</script>
+</body>
+</html>"""
+    components.html(html_code, height=42)
+
+
 def trigger_multi_file_download(files: list[tuple[str, bytes, str]]) -> None:
     """압축(ZIP) 없이 여러 개별 파일을 브라우저 다운로드 폴더로 순차 자동 다운로드합니다."""
     payload = [
@@ -1250,23 +1340,17 @@ def render_outputs_and_proposal(
                     st.rerun()
     with act_c3:
         if report:
-            if st.button(
-                "📥 전체 파일 일괄 다운로드 (5종)",
-                type="primary",
-                width="stretch",
-                key="dl_all_individual_btn",
-                help="압축(ZIP) 없이 네이버블로그.txt · 네이버광고.txt · 당근광고.txt · 고객제안서.jpg · 고객제안서.pdf 5개 개별 파일을 한 번에 다운로드합니다.",
-            ):
-                trigger_multi_file_download(
-                    [
-                        ("네이버블로그.txt", blog_text.encode("utf-8"), "text/plain;charset=utf-8"),
-                        ("네이버광고.txt", naver_ad_text.encode("utf-8"), "text/plain;charset=utf-8"),
-                        ("당근광고.txt", daangn_text.encode("utf-8"), "text/plain;charset=utf-8"),
-                        ("고객제안서.jpg", jpg_bytes, "image/jpeg"),
-                        ("고객제안서.pdf", pdf_bytes, "application/pdf"),
-                    ]
-                )
-                st.toast("📥 개별 파일 5종 다운로드를 시작합니다! (브라우저 상단에 '여러 파일 다운로드 허용'이 뜨면 [허용]을 눌러주세요)")
+            render_direct_multi_download_button(
+                [
+                    ("네이버블로그.txt", blog_text.encode("utf-8"), "text/plain;charset=utf-8"),
+                    ("네이버광고.txt", naver_ad_text.encode("utf-8"), "text/plain;charset=utf-8"),
+                    ("당근광고.txt", daangn_text.encode("utf-8"), "text/plain;charset=utf-8"),
+                    ("고객제안서.jpg", jpg_bytes, "image/jpeg"),
+                    ("고객제안서.pdf", pdf_bytes, "application/pdf"),
+                ],
+                button_label="📥 전체 파일 일괄 다운로드 (5종)",
+                widget_key="comm_multi_dl",
+            )
 
     if report:
         render_direct_folder_save_widget(
@@ -1995,7 +2079,7 @@ if active_mode == "residential":
         extract_structured_data_with_gemini=extract_structured_data_with_gemini,
         is_missing_value=is_missing_value,
         build_all_outputs_zip=_build_all_outputs_zip,
-        trigger_multi_file_download=trigger_multi_file_download,
+        trigger_multi_file_download=render_direct_multi_download_button,
         render_direct_folder_save_widget=render_direct_folder_save_widget,
         render_internal_brokerage_card=render_internal_brokerage_card,
         gemini_model_name=GEMINI_MODEL_NAME,
